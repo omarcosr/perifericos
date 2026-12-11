@@ -4,7 +4,7 @@ import {
 } from "@tarve/core";
 import type { HeadsetState } from "../devices/headset-controller";
 import { validDpi, type MouseState } from "../devices/mouse-state";
-import { hs80, mchoseK7, mouseModels, viper, type MouseModelId } from "../devices/catalog";
+import { headsetModels, hs80, hs80v2, mchoseK7, mouseModels, viper, type HeadsetModelId, type MouseModelId } from "../devices/catalog";
 import { hasUpdate, type UpdateView } from "../app-updates";
 import type { TrayDevice } from "../win/battery-icon";
 import { sounds, type Preferences } from "../win/preferences";
@@ -12,6 +12,7 @@ import { invalidTrayColor, sameTrayAppearance, trayDevices, TraySettings, type T
 import { panelTheme } from "./panel-theme";
 import brandIcon from "./assets/app-icon.png" with { type: "file" };
 import headsetPhoto from "./assets/hs80-max.webp" with { type: "file" };
+import headsetV2Photo from "./assets/hs80-v2-max.webp" with { type: "file" };
 import mousePhoto from "./assets/viper-v3-pro.webp" with { type: "file" };
 import k7Photo from "./assets/mchose-k7-ultra.webp" with { type: "file" };
 
@@ -23,7 +24,7 @@ export interface PanelState {
   tab: Tab;
   headset: HeadsetState;
   mouse: MouseState;
-  mouseModels: readonly MouseModelId[];
+  connectedMice: Partial<Record<MouseModelId, MouseState>>;
   mouseBusy: boolean;
   mouseNotice?: { text: string; error: boolean };
   preferences: Preferences;
@@ -55,6 +56,7 @@ export interface PanelActions {
   sound(key: "onUnmute" | "onMute", sound: number): void;
   preview(sound: number): void;
   unmute(): void;
+  setIdleMinutes(minutes: number): void;
   selectMouse(model: MouseModelId): void;
   editDpi(value: string): void;
   selectRate(value: string): void;
@@ -101,21 +103,6 @@ const glyphs = {
 
 const tabLabels = { home: "Visão geral", headset: "Headset", mouse: "Mouse" } satisfies Record<Tab, string>;
 
-const headsetNotices = {
-  looking: ["Procurando headset", "Aguarde a leitura do receptor USB."],
-  disconnected: ["Headset desconectado", "Ligue o headset e confira se o receptor USB está conectado."],
-  icue: ["Controle em pausa", "Feche o iCUE para controlar o headset aqui."],
-  legacy: ["Controle em uso", "Encerre o controle anterior do HS80 pelo ícone perto do relógio."],
-  "audio-error": ["Microfone indisponível", "Confira se o microfone HS80 MAX está habilitado no Windows."],
-} as const;
-const mouseNotices = {
-  looking: ["Procurando mouse", "Aguarde a leitura do receptor ou do cabo USB."],
-  disconnected: ["Mouse desconectado", "Ligue um mouse compatível e conecte o receptor ou o cabo USB."],
-  waiting: ["Aguardando mouse", "O receptor está conectado. Ligue ou mova o mouse para retomar a comunicação."],
-  duplicate: ["Dois mouses do mesmo modelo", "Deixe conectado apenas o mouse que você quer configurar."],
-  unavailable: ["Sem resposta do mouse", "Confira a conexão USB. A leitura será retomada automaticamente."],
-} as const;
-
 function Connection({ text, connected }: { text: string; connected: boolean }) {
   return <Row align="center" gap={8} style={{ minHeight: 24 }}>
     <View style={{ width: 6, height: 6, radius: 3, background: connected ? "var(--success)" : muted, shrink: 0 }} />
@@ -146,27 +133,21 @@ function Battery({ level, charging, dark, deviceId }: { level?: number; charging
   </Column>;
 }
 
-function DevicePhoto({ tab, model, width, height }: { tab: DeviceTab; model?: MouseModelId; width: number; height: number }) {
-  return tab === "mouse" && !model
-    ? <Icon iconNode={glyphs.mouse} size={Math.min(56, height / 2)} color={muted} />
-    : <Image src={tab === "headset" ? headsetPhoto : model === mchoseK7.id ? k7Photo : mousePhoto}
-      fit="contain" width={width} height={height} />;
+type DeviceModelId = HeadsetModelId | MouseModelId;
+
+function DevicePhoto({ id, width, height }: { id: DeviceModelId; width: number; height: number }) {
+  const images = { [hs80.id]: headsetPhoto, [hs80v2.id]: headsetV2Photo, [viper.id]: mousePhoto, [mchoseK7.id]: k7Photo };
+  return <Image src={images[id]} fit="contain" width={width} height={height} />;
 }
 
-function connectionText(tab: DeviceTab, mouse: MouseState): string {
-  if (tab === "headset") return "Conectado via receptor USB";
+function mouseConnection(mouse: MouseState): string {
   return mouse.wireless ? "Conectado sem fio" : "Conectado via USB";
 }
 
 function DeviceOverview({ state, tab, split }: { state: PanelState; tab: DeviceTab; split: boolean }) {
   const headset = tab === "headset";
   const device = headset ? state.headset : state.mouse;
-  const model = headset ? hs80 : state.mouse.model ? mouseModels[state.mouse.model] : undefined;
-  const headsetStatus = state.headset.status;
-  const mouseStatus = state.mouse.status;
-  const notice = headset
-    ? (headsetStatus === "connected" ? undefined : headsetNotices[headsetStatus])
-    : (mouseStatus === "connected" ? undefined : mouseNotices[mouseStatus]);
+  const model = headset ? headsetModels[state.headset.model ?? hs80.id] : mouseModels[state.mouse.model ?? viper.id];
   const Layout = split ? Column : Row;
 
   return <Layout id="device-overview" align={split ? "stretch" : "center"} gap={16} padding={16}
@@ -174,59 +155,48 @@ function DeviceOverview({ state, tab, split }: { state: PanelState; tab: DeviceT
     <Column id="device-photo" align="center" justify="center" style={{
       width: split ? "100%" : 96, height: split ? 216 : 104, shrink: 0, radius: 8, background: "var(--input)",
     }}>
-      <DevicePhoto tab={tab} model={state.mouse.model} width={split ? 216 : 88} height={split ? 192 : 88} />
+      <DevicePhoto id={model.id} width={split ? 216 : 88} height={split ? 192 : 88} />
     </Column>
     <Column id="device-overview-copy" flex={split ? undefined : 1} gap={8} style={{ minWidth: 0 }}>
-      {notice ? <>
-        <Text id="device-notice" size={21} weight={660} style={{ lineHeight: 1.18 }}>{notice[0]}</Text>
-        <Text size={14} color={muted} style={{ lineHeight: 1.4, maxWidth: 420 }}>{notice[1]}</Text>
-      </> : <>
-        <Text id="device-name" size={split ? 23 : 21} weight={675}
-          style={{ lineHeight: 1.18, letterSpacing: -0.45 }}>{model?.label ?? "Mouse"}</Text>
-        <Connection connected text={connectionText(tab, state.mouse)} />
-        <Column style={rowDivider} padding={{ top: 8 }}>
-          <Battery level={device.battery} charging={device.charging} dark={state.dark} />
-        </Column>
-      </>}
+      <Text id="device-name" size={split ? 23 : 21} weight={675}
+        style={{ lineHeight: 1.18, letterSpacing: -0.45 }}>{model.label}</Text>
+      <Connection connected text={headset ? "Conectado via receptor USB" : mouseConnection(state.mouse)} />
+      <Column style={rowDivider} padding={{ top: 8 }}>
+        <Battery level={device.battery} charging={device.charging} dark={state.dark} />
+      </Column>
     </Column>
   </Layout>;
 }
 
-type GalleryDevice = {
-  tab: DeviceTab;
-  id: string;
-  label: string;
-  status: string;
-  connected: boolean;
-  battery?: number;
-  charging?: boolean;
-  model?: MouseModelId;
-};
+type GalleryDevice = { label: string; status: string; battery?: number; charging?: boolean } &
+  ({ tab: "headset"; id: HeadsetModelId } | { tab: "mouse"; id: MouseModelId });
 
 function DeviceGallery({ state, actions, availableWidth }: { state: PanelState; actions: PanelActions; availableWidth: number }) {
-  const headset = state.headset;
-  const mouse = state.mouse;
-  const detected = state.mouseModels.length ? state.mouseModels : mouse.model ? [mouse.model] : [];
-  const devices: GalleryDevice[] = [{
-    tab: "headset", id: hs80.id, label: hs80.label, connected: headset.status === "connected",
-    status: headset.status === "connected" ? connectionText("headset", mouse) : headsetNotices[headset.status][0],
-    battery: headset.battery, charging: headset.charging,
-  }, ...detected.map((id): GalleryDevice => ({
-    tab: "mouse", id, model: id, label: mouseModels[id].label,
-    connected: mouse.model === id && mouse.status === "connected",
-    status: mouse.model !== id ? "Receptor ou cabo detectado"
-      : mouse.status === "connected" ? connectionText("mouse", mouse) : mouseNotices[mouse.status][0],
-    battery: mouse.model === id ? mouse.battery : undefined,
-    charging: mouse.model === id ? mouse.charging : undefined,
-  }))];
-  if (!detected.length) devices.push({
-    tab: "mouse", id: "mouse", label: "Mouse", connected: false,
-    status: mouse.status === "connected" ? connectionText("mouse", mouse) : mouseNotices[mouse.status][0],
-  });
+  const devices: GalleryDevice[] = [];
+  if (state.headset.status === "connected") {
+    const { battery, charging, model = hs80.id } = state.headset;
+    devices.push({ tab: "headset", id: model, label: headsetModels[model].label, status: "Conectado via receptor USB", battery, charging });
+  }
+  for (const mouse of Object.values(state.connectedMice)) {
+    if (mouse.status !== "connected" || !mouse.model) continue;
+    const { model, battery, charging } = mouse;
+    devices.push({ tab: "mouse", id: model, label: mouseModels[model].label, status: mouseConnection(mouse), battery, charging });
+  }
 
-  const columns = availableWidth >= 840 ? Math.min(devices.length, 3) : availableWidth >= 560 ? 2 : 1;
-  const width = Math.floor((availableWidth - (columns - 1) * 16) / columns);
-  const stacked = columns === 1;
+  if (!devices.length) return <Column gap={16}>
+    <Text id="gallery-title" size={32} weight={680}>Dispositivos</Text>
+    <Column id="device-gallery-empty" padding={24} gap={8} style={card}>
+      <Icon iconNode={glyphs.home} size={24} color={muted} />
+      <Text size={19} weight={650}>Nenhum dispositivo conectado</Text>
+      <Text size={14} color={muted}>Ligue um periférico compatível e conecte o cabo ou receptor USB.</Text>
+      {state.headset.status === "icue" ? <Text size={13} color={muted}>Feche o iCUE para que o Periféricos possa verificar o headset.</Text> : null}
+    </Column>
+  </Column>;
+
+  const columns = Math.min(devices.length, availableWidth >= 840 ? 3 : availableWidth >= 560 ? 2 : 1);
+  const stacked = availableWidth < 560;
+  const columnWidth = Math.floor((availableWidth - (columns - 1) * 16) / columns);
+  const width = devices.length === 1 && !stacked ? Math.min(columnWidth, 440) : columnWidth;
   const photoWidth = stacked ? 104 : Math.min(width - 32, devices.length === 2 ? 312 : 248);
   const photoHeight = stacked ? 104 : devices.length === 2 ? 248 : 208;
   const Grid = stacked ? Column : Row;
@@ -237,19 +207,19 @@ function DeviceGallery({ state, actions, availableWidth }: { state: PanelState; 
     <Grid id="device-gallery" gap={16} style={stacked ? undefined : { wrap: true }}>
       {devices.map(device => <Button key={device.id} id={`open-${device.id}`} variant="outline"
         control={{ role: "button", label: `Abrir ${device.label}`,
-          description: (device.connected && device.battery !== undefined)
+          description: device.battery !== undefined
             ? `${device.status}. ${device.charging ? "Carregando" : "Bateria"}: ${device.battery}%.` : device.status }}
         style={{ ...card, width, height: stacked ? 152 : photoHeight + 144, padding: 0, shrink: 0, overflow: "hidden",
           hover: { borderColor: accent, background: "var(--card)" }, active: { background: "var(--muted)" } }}
         onClick={() => {
-          if (device.model && device.model !== mouse.model) actions.selectMouse(device.model);
+          if (device.tab === "mouse" && device.id !== state.mouse.model) actions.selectMouse(device.id);
           actions.tab(device.tab);
         }}>
         <TileLayout gap={16} align={stacked ? "center" : "stretch"} padding={16} style={{ width: "100%", height: "100%" }}>
           <Column id={`photo-${device.id}`} align="center" justify="center" style={{
             height: photoHeight, width: stacked ? 112 : "100%", shrink: 0, radius: 8, background: "var(--input)",
           }}>
-            <DevicePhoto tab={device.tab} model={device.model} width={photoWidth} height={photoHeight - 12} />
+            <DevicePhoto id={device.id} width={photoWidth} height={photoHeight - 12} />
           </Column>
           <Column flex={1} justify="between" gap={8} style={{ minWidth: 0 }}>
             <Column gap={4} style={{ width: "100%" }}>
@@ -257,9 +227,9 @@ function DeviceGallery({ state, actions, availableWidth }: { state: PanelState; 
                 <Text size={stacked ? 18 : 21} weight={670} style={{ minWidth: 0, lineHeight: 1.2, letterSpacing: -0.35 }}>{device.label}</Text>
                 <Icon iconNode={glyphs.arrow} size={16} color={muted} />
               </Row>
-              <Connection text={device.status} connected={device.connected} />
+              <Connection text={device.status} connected />
             </Column>
-            {device.connected ? <Battery level={device.battery} charging={device.charging} dark={state.dark} deviceId={device.id} /> : null}
+            <Battery level={device.battery} charging={device.charging} dark={state.dark} deviceId={device.id} />
           </Column>
         </TileLayout>
       </Button>)}
@@ -272,7 +242,7 @@ function MousePicker({ state, actions }: { state: PanelState; actions: PanelActi
     <label htmlFor="mouse-model"><span style={{ fontSize: 13, fontWeight: 580, color: muted }}>Dispositivo</span></label>
     <select id="mouse-model" value={state.mouse.model ?? ""} onValueChange={value => actions.selectMouse(value as MouseModelId)}
       style={{ width: 224, minWidth: 0 }}>
-      {state.mouseModels.map(id => <option key={id} value={id}>{mouseModels[id].label}</option>)}
+      {Object.values(state.connectedMice).map(mouse => mouse.model && <option key={mouse.model} value={mouse.model}>{mouseModels[mouse.model].label}</option>)}
     </select>
   </Row>;
 }
@@ -298,9 +268,12 @@ function SoundChoice({ id, label, value, choose, preview }: {
 function HeadsetControls({ state, actions }: { state: PanelState; actions: PanelActions }) {
   const device = state.headset;
   const { preferences } = state;
+  const timer = device.idleTimer;
   const micMuted = device.hardwareMuted || device.windowsMuted;
-  const micStatus = device.hardwareMuted ? "Silenciado pela haste" : device.windowsMuted ? "Silenciado no Windows" : "Microfone ativo";
+  const micStatus = device.hardwareMuted ? "Silenciado pela haste" : device.windowsMuted === undefined
+    ? "Entrada indisponível" : device.windowsMuted ? "Silenciado no Windows" : "Microfone ativo";
   const micHelp = device.hardwareMuted ? "Abaixe a haste para falar."
+    : device.windowsMuted === undefined ? "Confira a entrada de áudio no Windows."
     : device.windowsMuted ? "Você pode reativar a entrada aqui." : "Levante a haste para silenciar.";
 
   return <Column id="headset-settings" style={card}>
@@ -322,6 +295,21 @@ function HeadsetControls({ state, actions }: { state: PanelState; actions: Panel
         style={settingsSwitch} />
       <Text size={13} color={muted} style={settingsHint}>Logotipos e luz na ponta do microfone.</Text>
     </Column>
+    {timer ? <Column id="headset-power" gap={8} padding={16} style={rowDivider}>
+      <Row gap={16} align="center" justify="between" style={{ wrap: true }}>
+        <Column flex={1} gap={4} style={{ minWidth: 188 }}>
+          <label htmlFor="headset-idle-time"><span style={{ fontSize: 16, fontWeight: 640 }}>Desligamento automático</span></label>
+          <Text size={13} color={muted}>Tempo sem uso até o headset desligar.</Text>
+        </Column>
+        <select id="headset-idle-time" value={String(timer.minutes)} disabled={timer.pending}
+          onValueChange={value => actions.setIdleMinutes(Number(value))} style={{ width: 144, shrink: 0 }}>
+          {[...new Set([0, 5, 10, 15, 30, 60, 90, timer.minutes])].sort((a, b) => a - b).map(minutes =>
+            <option key={minutes} value={String(minutes)}>{minutes ? `${minutes} min` : "Desativado"}</option>)}
+        </select>
+      </Row>
+      {timer.pending ? <Text size={13} color={muted}>Salvando no headset…</Text> : null}
+      {timer.error ? <Text size={13} color="var(--destructive-text)">{timer.error}</Text> : null}
+    </Column> : null}
     <Column id="microphone-sounds" gap={8} padding={16} style={rowDivider}>
       <Text size={16} weight={640}>Sons do microfone</Text>
       <SoundChoice id="sound-active" label="Ao ativar" value={preferences.onUnmute}
@@ -427,9 +415,14 @@ function MouseControls({ state, actions, compact }: { state: PanelState; actions
     </Column>;
 }
 
-function Navigation({ tab, select, compact }: { tab: Tab; select: (tab: Tab) => void; compact: boolean }) {
+function Navigation({ tab, select, compact, headset, mouse }: {
+  tab: Tab; select: (tab: Tab) => void; compact: boolean; headset: boolean; mouse: boolean;
+}) {
+  const tabs: Tab[] = ["home"];
+  if (headset) tabs.push("headset");
+  if (mouse) tabs.push("mouse");
   return <Row id="device-tabs" gap={4} style={{ margin: { right: 8 } }}>
-    {(["home", "headset", "mouse"] as const).map(next => {
+    {tabs.map(next => {
       const selected = next === tab;
       const label = tabLabels[next];
       return <Button key={next} id={`tab-${next}`} variant="ghost" size="sm"
@@ -456,7 +449,7 @@ function DeviceDetail({ state, actions, tab, split, controlsCompact }: {
   return <Column gap={16}>
     <Row justify="between" align="center" gap={8} style={{ wrap: true }}>
       <Text id="detail-title" size={28} weight={670} style={{ letterSpacing: -0.6 }}>{tabLabels[tab]}</Text>
-      {!headset && state.mouseModels.length > 1 ? <MousePicker state={state} actions={actions} /> : null}
+      {!headset && Object.keys(state.connectedMice).length > 1 ? <MousePicker state={state} actions={actions} /> : null}
     </Row>
     <Layout id="device-workspace" align={split && connected ? "start" : "stretch"} gap={16}>
       <DeviceOverview state={state} tab={tab} split={split && connected} />
@@ -568,12 +561,15 @@ export function Panel({ state, actions, width = 944, height = 584 }: {
   const theme = panelTheme[state.dark ? "dark" : "light"];
   const updateData = state.updates;
   const updateAvailable = hasUpdate(updateData?.view);
+  const hasHeadset = state.headset.status === "connected";
+  const hasMouse = Object.keys(state.connectedMice).length > 0;
+  const tab = (state.tab === "headset" && !hasHeadset) || (state.tab === "mouse" && state.mouse.status !== "connected") ? "home" : state.tab;
 
   return <Window title="Periféricos" width={width} height={height} minWidth={464} minHeight={504} position="center"
     theme={theme} onCloseRequest={event => { event.preventDefault(); actions.close(); }}>
     <TitleBar height={48} appearance={state.dark ? "dark" : "light"} buttonStyle={{ width: compact ? 32 : 40 }}
       actions={<Row align="center" gap={4}>
-        <Navigation tab={state.tab} select={actions.tab} compact={compact} />
+        <Navigation tab={tab} select={actions.tab} compact={compact} headset={hasHeadset} mouse={hasMouse} />
         {updateAvailable ? <Button id="open-updates" variant="secondary" size="sm"
           control={{ role: "button", label: "Atualização disponível" }} onClick={actions.showUpdates}
           style={{ width: 32, height: 32, radius: 6, padding: 0, shrink: 0 }}>
@@ -591,11 +587,11 @@ export function Panel({ state, actions, width = 944, height = 584 }: {
         {!compact ? <Text size={14} weight={650}>Periféricos</Text> : null}
       </Row>
     </TitleBar>
-    {state.visible ? <Scroll id="device-scroll" key={state.tab} flex={1} style={{ scrollbarColor: "var(--scrollbar)" }}>
+    {state.visible ? <Scroll id="device-scroll" key={tab} flex={1} style={{ scrollbarColor: "var(--scrollbar)" }}>
       <Column id="device-content" padding={gutter}
         style={{ width: "100%", maxWidth: panelMaxWidth, alignSelf: "center" }}>
-        {state.tab === "home" ? <DeviceGallery state={state} actions={actions} availableWidth={contentWidth - 2 * gutter} />
-          : <DeviceDetail state={state} actions={actions} tab={state.tab} split={split}
+        {tab === "home" ? <DeviceGallery state={state} actions={actions} availableWidth={contentWidth - 2 * gutter} />
+          : <DeviceDetail state={state} actions={actions} tab={tab} split={split}
             controlsCompact={split ? contentWidth < 900 : compact} />}
       </Column>
     </Scroll> : <View flex={1} />}

@@ -2,19 +2,28 @@ import { CoreAudio, type CaptureEndpoint } from "../win/audio";
 import { acquireHeadsetLease, isProcessRunning } from "../win/kernel";
 import type { Preferences } from "../win/preferences";
 import { playSound } from "../win/sound";
-import { HeadsetLink } from "./hs80";
+import type { HeadsetModelId } from "./catalog";
+import { HeadsetLink, maximumIdleMinutes } from "./hs80";
 import { headsetBattery } from "./protocol";
 
 const batteryInterval = 15_000;
 const chargingInterval = 2_000;
 
 export type HeadsetStatus = "looking" | "disconnected" | "connected" | "icue" | "legacy" | "audio-error";
+interface HeadsetIdleTimer {
+  minutes: number;
+  pending?: boolean;
+  error?: string;
+}
+
 export interface HeadsetState {
   status: HeadsetStatus;
+  model?: HeadsetModelId;
   battery?: number;
   charging?: boolean;
   hardwareMuted?: boolean;
   windowsMuted?: boolean;
+  idleTimer?: HeadsetIdleTimer;
 }
 
 export class HeadsetController {
@@ -34,8 +43,11 @@ export class HeadsetController {
   private modeDue = 0;
   private lightDue = 0;
   private windowsDue = 0;
+  private captureDue = 0;
   private lights?: boolean;
   private unmuteRequested = false;
+  private idleTimerChecked = false;
+  private requestedIdleMinutes?: number;
 
   constructor(private readonly preferences: Preferences, private readonly onChange: () => void) {}
 
@@ -47,6 +59,14 @@ export class HeadsetController {
 
   unmute(): void {
     if (this.state.status === "connected" && this.state.hardwareMuted === false) this.unmuteRequested = true;
+  }
+
+  setIdleMinutes(minutes: number): void {
+    const timer = this.state.idleTimer;
+    if (!this.running || !this.link || this.state.status !== "connected" || !timer || timer.pending ||
+        timer.minutes === minutes || !Number.isInteger(minutes) || minutes < 0 || minutes > maximumIdleMinutes) return;
+    this.requestedIdleMinutes = minutes;
+    this.publish({ ...this.state, idleTimer: { minutes: timer.minutes, pending: true } });
   }
 
   async stop(): Promise<void> {
@@ -62,8 +82,8 @@ export class HeadsetController {
   private publish(state: HeadsetState): void {
     const old = this.state;
     this.state = state;
-    if (state.status !== old.status || state.battery !== old.battery || state.charging !== old.charging || state.hardwareMuted !== old.hardwareMuted ||
-        state.windowsMuted !== old.windowsMuted) this.onChange();
+    if (state.status !== old.status || state.model !== old.model || state.battery !== old.battery || state.charging !== old.charging || state.hardwareMuted !== old.hardwareMuted ||
+        state.windowsMuted !== old.windowsMuted || state.idleTimer !== old.idleTimer) this.onChange();
   }
 
   private schedule(ms: number): void {
@@ -75,6 +95,8 @@ export class HeadsetController {
 
   private async disconnect(restore: boolean): Promise<void> {
     this.unmuteRequested = false;
+    this.idleTimerChecked = false;
+    this.requestedIdleMinutes = undefined;
     if (this.link) {
       if (restore) {
         try { await this.link.restoreLights(); } catch { /* A removed receiver cannot respond. */ }
@@ -118,18 +140,17 @@ export class HeadsetController {
           interval = 2000;
           return;
         }
-        try { this.capture = this.audio.capture(name => /corsair/i.test(name) && /hs80 max/i.test(name)); }
-        catch (error) { this.diagnostic = String(error); }
-        if (!this.capture) {
-          await this.disconnect(false);
-          this.publish({ status: "audio-error" });
-          interval = 3000;
-          return;
-        }
-        this.batteryDue = this.chargingDue = this.modeDue = this.lightDue = this.windowsDue = 0;
+        this.batteryDue = this.chargingDue = this.modeDue = this.lightDue = this.windowsDue = this.captureDue = 0;
         this.lights = undefined;
       }
-      await this.update(this.link, this.capture!, now);
+      const hadCapture = !!this.capture;
+      if (!this.capture && now >= this.captureDue) {
+        this.captureDue = now + 3000;
+        const { audioName } = this.link.model;
+        try { this.capture = this.audio.capture(name => audioName.test(name)); }
+        catch (error) { this.diagnostic = String(error); }
+      }
+      await this.update(this.link, this.capture, now, !hadCapture && !!this.capture);
       this.diagnostic = undefined;
     } catch (error) {
       this.diagnostic = String(error);
@@ -141,7 +162,7 @@ export class HeadsetController {
     }
   }
 
-  private async update(link: HeadsetLink, input: CaptureEndpoint, now: number): Promise<void> {
+  private async update(link: HeadsetLink, input: CaptureEndpoint | undefined, now: number, newCapture: boolean): Promise<void> {
     const old = this.state;
     const raw = await link.get(0xa6);
     if (raw > 1) throw new Error("O estado físico do microfone está fora da faixa.");
@@ -149,7 +170,7 @@ export class HeadsetController {
     const changed = hardwareMuted !== old.hardwareMuted;
     const unmute = this.unmuteRequested && !hardwareMuted;
     this.unmuteRequested = false;
-    if (changed || unmute) input.setMuted(hardwareMuted);
+    if (changed || unmute || newCapture) input?.setMuted(hardwareMuted);
 
     const lightsOff = this.preferences.lightsOff;
     let refreshLights = lightsOff !== this.lights || changed;
@@ -165,8 +186,8 @@ export class HeadsetController {
     }
     this.lights = lightsOff;
 
-    let windowsMuted = old.windowsMuted;
-    if (changed || unmute || now >= this.windowsDue) {
+    let windowsMuted = input ? old.windowsMuted : undefined;
+    if (input && (changed || unmute || newCapture || now >= this.windowsDue)) {
       windowsMuted = input.isMuted();
       this.windowsDue = now + 1000;
     }
@@ -187,11 +208,34 @@ export class HeadsetController {
       } catch { /* The battery level can still be shown when charge state is unavailable. */ }
       this.chargingDue = performance.now() + chargingInterval;
     }
-    this.publish({ status: "connected", hardwareMuted, windowsMuted, battery, charging });
+    const idleTimer = !this.idleTimerChecked || this.requestedIdleMinutes !== undefined
+      ? await this.syncIdleTimer(link)
+      : this.state.idleTimer;
+    this.publish({ status: "connected", model: link.model.id, hardwareMuted, windowsMuted, battery, charging, idleTimer });
     const muted = hardwareMuted || windowsMuted;
     if (old.status === "connected" && muted !== (old.hardwareMuted || old.windowsMuted)) {
       try { playSound(muted ? this.preferences.onMute : this.preferences.onUnmute); }
       catch { /* A playback error does not invalidate the headset connection. */ }
+    }
+  }
+
+  private async syncIdleTimer(link: HeadsetLink): Promise<HeadsetIdleTimer | undefined> {
+    this.idleTimerChecked = true;
+    const target = this.requestedIdleMinutes;
+    const previous = this.state.idleTimer;
+    this.requestedIdleMinutes = undefined;
+    if (target === undefined || !previous) {
+      try { return { minutes: await link.idleMinutes() }; }
+      catch { return undefined; }
+    }
+
+    try {
+      const minutes = await link.setIdleMinutes(target, previous.minutes);
+      return minutes === target ? { minutes } : { minutes, error: "O headset confirmou outra duração." };
+    } catch {
+      let minutes = previous.minutes;
+      try { minutes = await link.idleMinutes(); } catch { /* Keep the last confirmed value. */ }
+      return { minutes, error: "Não foi possível confirmar o ajuste no headset." };
     }
   }
 }

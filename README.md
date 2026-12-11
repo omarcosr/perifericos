@@ -14,7 +14,7 @@ Controle o microfone e os LEDs do seu headset, ajuste o DPI e a taxa de polling 
 
 1. Baixe o `Perifericos-Setup-<versão>-win32-x64.exe` na seção **Assets** da release mais recente.
 2. Execute o instalador e abra **Periféricos** pelo menu Iniciar. A instalação é por usuário e pode ser removida em **Configurações do Windows → Aplicativos → Aplicativos instalados**.
-3. Conecte o receptor do headset ou o mouse compatível. Na **Visão geral**, veja a conexão e a bateria de cada dispositivo com leitura disponível. Selecione um dispositivo para abrir seus ajustes.
+3. Ligue o periférico compatível e conecte seu receptor ou cabo USB. A **Visão geral** mostra os dispositivos cuja conexão foi confirmada. Selecione um dispositivo para abrir seus ajustes.
 
 Se você compilou o projeto localmente, abra `dist/Perifericos.exe`.
 
@@ -29,10 +29,11 @@ Para manter o controle em segundo plano ao entrar na conta, abra **Configuraçõ
 | Dispositivo | Conexão | Controles |
 | --- | --- | --- |
 | **Corsair HS80 MAX** | Receptor USB de 2,4 GHz | Bateria, estado de carga, LEDs dos logotipos e da ponta do microfone, mudo pela haste e sons ao ativar e silenciar. |
+| **Corsair HS80 v2 MAX** | Receptor USB de 2,4 GHz | Bateria, estado de carga, controle dos LEDs, mudo pela haste e sons ao ativar e silenciar. |
 | **Razer Viper V3 Pro** | Cabo USB ou receptor de 2,4 GHz | Conexão, bateria, estado de carga, DPI e taxa de polling. |
 | **MCHOSE K7 Ultra original** | Cabo USB ou receptor de 2,4 GHz | Conexão, bateria, estado de carga, DPI e taxa de polling. |
 
-**Headset.** Feche o iCUE para liberar o controle do HS80 MAX. Se estiver migrando do controlador antigo em C/CUI, encerre-o pela bandeja e desative a inicialização dele antes de ativar a do Periféricos.
+**Headset.** Feche o iCUE para liberar o controle do headset. O app acompanha um headset por vez. Se estiver migrando do controlador antigo em C/CUI, encerre-o pela bandeja e desative a inicialização dele antes de ativar a do Periféricos.
 
 **Mouse.** Se os dois modelos estiverem conectados, use o seletor **Dispositivo**. Ajuste a sensibilidade pelo slider ou pelo campo numérico e confirme em **Aplicar DPI**. Para mudar o polling, escolha a frequência e clique em **Aplicar taxa**. O painel relê os valores do mouse após cada ajuste.
 

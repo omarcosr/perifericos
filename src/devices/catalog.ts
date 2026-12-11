@@ -3,8 +3,22 @@ import type { HidMatch } from "../win/hid";
 export const hs80 = {
   id: "corsair-hs80-max",
   label: "Corsair HS80 MAX",
+  child: 0x0a96,
+  audioName: /corsair.*hs80 max/i,
   match: { vendor: 0x1b1c, products: [0x0a97], usagePage: 0xff42, usage: 1, input: 64, output: 64 },
-} as const satisfies { id: string; label: string; match: HidMatch };
+} as const satisfies { id: string; label: string; match: HidMatch; child: number; audioName: RegExp };
+
+export const hs80v2 = {
+  id: "corsair-hs80-v2-max",
+  label: "Corsair HS80 v2 MAX",
+  child: 0x2a1b,
+  audioName: /corsair.*hs80 v2 max/i,
+  match: { ...hs80.match, products: [0x2a1a] },
+} as const;
+
+export const headsetModels = { [hs80.id]: hs80, [hs80v2.id]: hs80v2 };
+export type HeadsetModelId = keyof typeof headsetModels;
+export type HeadsetModel = typeof headsetModels[HeadsetModelId];
 
 export const viper = {
   id: "razer-viper-v3-pro",

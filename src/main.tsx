@@ -1,7 +1,7 @@
 import { createApp, requestSingleInstance, type AppHandle, type TrayHandle, type TrayMenuItem } from "@tarve/core";
 import { spawn } from "node:child_process";
 import { AppUpdates, hasUpdate } from "./app-updates";
-import { hs80, mouseModels } from "./devices/catalog";
+import { headsetModels, mouseModels } from "./devices/catalog";
 import { HeadsetController } from "./devices/headset-controller";
 import { MouseController } from "./devices/mouse-controller";
 import { Panel, type PanelActions, type PanelState, type Tab } from "./ui/panel";
@@ -12,6 +12,7 @@ import { invalidTrayColor, sameTrayAppearance, trayDevices } from "./ui/tray-set
 import { playSound, stopSound } from "./win/sound";
 import { migrateStartup, packaged, removeStartup, setStartup, startupEnabled } from "./win/startup";
 import { delay } from "./win/ffi";
+import appIcon from "./ui/assets/app-icon.png" with { type: "file" };
 
 const APP_ID = "Perifericos.Tarve";
 const updateCheckInterval = 6 * 60 * 60 * 1000;
@@ -55,11 +56,12 @@ async function main(): Promise<void> {
     tab: args.includes("--mouse") ? "mouse" : args.includes("--headset") ? "headset" : "home",
     preferences, startup: false, startupPending: false, startupAvailable: packagedApp, settingsOpen: false,
     settingsView: "tray", trayDevice: "headset", trayDrafts: {},
-    headset: { status: "looking" }, mouse: { status: "looking" }, mouseModels: [], mouseBusy: false,
+    headset: { status: "looking" }, mouse: { status: "looking" }, connectedMice: {}, mouseBusy: false,
     headsetNotice: importError, dpi: "", rate: "",
   };
   let trayDark = systemDark("tray");
   const headsetIcon = () => {
+    if (state.headset.status !== "connected") return appIcon;
     const { style, color, numberSize } = preferences.tray.headset;
     return headsetTrayImage(state.headset.battery, style, systemTrayIconSize(), trayDark, color, numberSize);
   };
@@ -83,15 +85,17 @@ async function main(): Promise<void> {
   const headset = new HeadsetController(preferences, () => {
     const previous = state.headset;
     state.headset = headset.state;
-    const { battery, charging } = state.headset;
-    if (!exit && (previous.battery !== battery || previous.charging !== charging)) {
-      const tooltip = batteryTooltip(hs80.label, battery, charging);
-      tray?.update(previous.battery === battery ? { tooltip } : { icon: headsetIcon(), tooltip });
+    const { battery, charging, status, model } = state.headset;
+    if (!exit && (previous.status !== status || previous.model !== model || previous.battery !== battery || previous.charging !== charging)) {
+      const tooltip = status === "connected" && model ? batteryTooltip(headsetModels[model].label, battery, charging) : "Periféricos";
+      const changedIcon = previous.battery !== battery || (previous.status === "connected") !== (status === "connected");
+      tray?.update(changedIcon ? { icon: headsetIcon(), tooltip } : { tooltip });
     }
     draw();
   });
   const mouse = new MouseController(() => {
     const current = mouse.state;
+    const previousAvailable = Object.keys(state.connectedMice).length > 0;
     if (current.status !== "connected" || current.path !== state.mouse.path || current.profile !== state.mouse.profile) {
       dpiEdited = rateEdited = false;
     } else if (current.dpiStage !== state.mouse.dpiStage) {
@@ -104,16 +108,24 @@ async function main(): Promise<void> {
     if (!dpiEdited) state.dpi = current.dpi ? String(current.dpi.x) : "";
     if (!rateEdited) state.rate = current.polling ? String(current.polling) : "";
     state.mouse = current;
-    state.mouseModels = mouse.models;
+    state.connectedMice = { ...mouse.connected };
     state.mouseBusy = mouse.busy;
     state.mouseNotice = mouse.notice;
-    if (!exit) mouseIcon?.update(current.model ? mouseModels[current.model].label : undefined, current.battery, current.charging);
+    if (!exit) {
+      const indicator = current.status === "connected" ? current : Object.values(mouse.connected)[0];
+      mouseIcon?.update(indicator?.model ? mouseModels[indicator.model].label : undefined, indicator?.battery, indicator?.charging);
+      if (previousAvailable !== (Object.keys(state.connectedMice).length > 0)) tray?.update({ menu: trayMenu() });
+    }
     draw();
   });
 
   function setTab(next: Tab): void {
     state.tab = next;
-    mouse.setForeground(state.visible && next === "mouse");
+    if (next === "mouse" && state.mouse.status !== "connected") {
+      const model = Object.values(mouse.connected)[0]?.model;
+      if (model) mouse.select(model);
+    }
+    mouse.setForeground(state.visible && next === "mouse", state.visible);
     draw();
   }
 
@@ -142,9 +154,9 @@ async function main(): Promise<void> {
   function trayMenu(): TrayMenuItem[] {
     const menu: TrayMenuItem[] = [
       { id: "show", label: "Abrir painel", onSelect: () => show() },
-      { id: "mouse", label: "Abrir aba Mouse", onSelect: () => show("mouse") },
       { id: "settings", label: "Configurações", onSelect: () => { actions.showSettings(); show(); } },
     ];
+    if (Object.keys(state.connectedMice).length) menu.splice(1, 0, { id: "mouse", label: "Abrir aba Mouse", onSelect: () => show("mouse") });
     if (hasUpdate(state.updates?.view)) {
       menu.push({ id: "updates", label: "Atualização disponível", onSelect: () => { openUpdates(); show(); } });
     }
@@ -250,6 +262,7 @@ async function main(): Promise<void> {
       draw();
     },
     unmute: () => headset.unmute(),
+    setIdleMinutes: minutes => headset.setIdleMinutes(minutes),
     selectMouse: model => mouse.select(model),
     editDpi(value) { if (/^\d{0,5}$/.test(value)) { state.dpi = value; dpiEdited = true; draw(); } },
     selectRate(value) { state.rate = value; rateEdited = true; draw(); },
@@ -290,7 +303,7 @@ async function main(): Promise<void> {
     });
     tray = app.tray({
       icon: headsetIcon(),
-      tooltip: batteryTooltip(hs80.label), onClick: () => show(),
+      tooltip: "Periféricos", onClick: () => show(),
       onAvailability({ available }) {
         trayAvailable = available;
       },
@@ -305,7 +318,7 @@ async function main(): Promise<void> {
         tray?.update({ icon: headsetIcon() });
       });
       headset.start();
-      mouse.setForeground(state.visible && state.tab === "mouse");
+      mouse.setForeground(state.visible && state.tab === "mouse", state.visible);
       mouse.start();
       if (state.updates) {
         if (!state.updates.open || state.updates.view.status === "idle") void updates.checkRemote(!state.updates.open);

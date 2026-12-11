@@ -35,7 +35,7 @@ export function createMouseBatteryIcon(appearance: TrayAppearance, onThemeChange
   data.setUint32(16, 2, true);
   data.setUint32(20, NIF_ICON_AND_TIP, true);
   let level: number | undefined;
-  let tooltip = "Mouse desconectado";
+  let tooltip: string | undefined;
   let lastTaskbar = 0n;
   let lastSize: number | undefined;
   let lastDark: boolean | undefined;
@@ -48,9 +48,16 @@ export function createMouseBatteryIcon(appearance: TrayAppearance, onThemeChange
     const dpi = user.GetDpiForWindow(taskbar);
     const size = dpi ? Math.max(16, Math.round(dpi * 16 / 96)) : systemTrayIconSize();
     const dark = systemDark("tray");
-    if (lastDark !== dark) onThemeChange(dark);
+    const themeChanged = lastDark !== dark;
+    if (themeChanged) onThemeChange(dark);
+    lastDark = dark;
     const sameTaskbar = added && lastTaskbar === taskbar;
-    if (sameTaskbar && lastSize === size && lastDark === dark && !dirty) return;
+    if (!tooltip) {
+      if (sameTaskbar) shell.Shell_NotifyIconW(NIM_DELETE, entry);
+      added = false;
+      return;
+    }
+    if (sameTaskbar && lastSize === size && !themeChanged && !dirty) return;
     const bits = batteryIconBits("mouse", level, size, appearance.style, dark, appearance.color, appearance.numberSize);
     const icon = user.CreateIconFromResourceEx(bits, bits.length, 1, 0x30000, size, size, 0);
     if (!icon) return;
@@ -60,7 +67,6 @@ export function createMouseBatteryIcon(appearance: TrayAppearance, onThemeChange
       added = Boolean((sameTaskbar && shell.Shell_NotifyIconW(NIM_MODIFY, entry)) || shell.Shell_NotifyIconW(NIM_ADD, entry));
       lastTaskbar = taskbar;
       lastSize = size;
-      lastDark = dark;
       dirty = !added;
     } finally {
       user.DestroyIcon(icon);
@@ -79,7 +85,7 @@ export function createMouseBatteryIcon(appearance: TrayAppearance, onThemeChange
       publish();
     },
     update(name?: string, next?: number, charging?: boolean): void {
-      const caption = name ? batteryTooltip(name, next, charging) : "Mouse desconectado";
+      const caption = name ? batteryTooltip(name, next, charging) : undefined;
       if (level === next && tooltip === caption) return;
       level = next;
       tooltip = caption;

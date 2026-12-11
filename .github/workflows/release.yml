@@ -22,7 +22,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -67,14 +67,14 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         if: steps.version.outputs.publish == 'true'
         with:
-          bun-version: '1.4.2'
+          bun-version: '1.4.5'
 
       - name: Instalar txiki.js
         if: steps.version.outputs.publish == 'true'
         run: |
           $archive = Join-Path $env:RUNNER_TEMP txiki.zip
-          Invoke-WebRequest -Uri 'https://github.com/saghul/txiki.js/releases/download/v26.6.0/txiki-windows-x86_64.zip' -OutFile $archive
-          $expected = '1f37d197e468e212d02d7306b458bb35ca0a69f64eea922f50ee242695e15986'
+          Invoke-WebRequest -Uri 'https://github.com/saghul/txiki.js/releases/download/v26.11.0/txiki-windows-x86_64.zip' -OutFile $archive
+          $expected = '93879731c79039af97cece865442d300e1bcf2af0760b60aea70a2949ce7fbac'
           if ((Get-FileHash -LiteralPath $archive).Hash -ine $expected) { throw 'SHA-256 inválido no txiki.js.' }
           $folder = Join-Path $env:RUNNER_TEMP txiki
           Expand-Archive -LiteralPath $archive -DestinationPath $folder

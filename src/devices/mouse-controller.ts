@@ -9,14 +9,18 @@ const drivers = [
   { model: mchoseK7, query: queryK7 },
 ];
 type Target = { driver: typeof drivers[number]; entries: HidInterface[] };
+const fingerprint = (entries: HidInterface[]) => entries.map(entry => entry.path.toLowerCase()).sort().join("\n");
 
 export class MouseController {
   state: MouseState = { status: "looking" };
-  models: readonly MouseModelId[] = [];
+  readonly connected: Partial<Record<MouseModelId, MouseState>> = {};
   busy = false;
   notice?: { text: string; error: boolean };
   private running = false;
   private foreground = false;
+  private visible = false;
+  private targets: Target[] = [];
+  private readonly otherDue = new Map<MouseModelId, number>();
   private timer?: ReturnType<typeof setTimeout>;
   private pending?: Promise<void>;
   private presence = "";
@@ -33,10 +37,11 @@ export class MouseController {
     this.tick();
   }
 
-  setForeground(foreground: boolean): void {
-    if (this.foreground === foreground) return;
+  setForeground(foreground: boolean, visible = foreground): void {
+    if (this.foreground === foreground && this.visible === visible) return;
     this.foreground = foreground;
-    if (foreground) this.refreshReading();
+    this.visible = visible;
+    if (visible) this.refreshReading();
     else if (this.running) this.schedule();
   }
 
@@ -53,7 +58,7 @@ export class MouseController {
   }
 
   select(model: MouseModelId): void {
-    if (this.selected === model || !this.models.includes(model)) return;
+    if (this.selected === model || !this.targets.some(target => target.driver.model.id === model)) return;
     this.selected = model;
     if (this.running) this.tick();
   }
@@ -83,7 +88,15 @@ export class MouseController {
   private publish(state: MouseState): void {
     const changed = JSON.stringify(this.state) !== JSON.stringify(state);
     this.state = state;
+    if (state.model) this.remember(state.model, state);
     if (changed) this.onChange();
+  }
+
+  private remember(model: MouseModelId, state: MouseState): boolean {
+    const old = this.connected[model];
+    if (state.status === "connected") this.connected[model] = state;
+    else delete this.connected[model];
+    return JSON.stringify(old) !== JSON.stringify(this.connected[model]);
   }
 
   private scan(): Target | undefined {
@@ -94,29 +107,40 @@ export class MouseController {
         return { driver, entries: entries.filter(entry =>
           entry.vendor === vendor && products.some(product => product === entry.product)) };
       }).filter(target => target.entries.length);
-      const models = targets.map(target => target.driver.model.id);
-      const modelsChanged = models.length !== this.models.length || models.some((model, index) => model !== this.models[index]);
-      if (modelsChanged) this.models = models;
+      let rosterChanged = false;
+      for (const driver of drivers) {
+        const id = driver.model.id;
+        const previous = this.targets.find(target => target.driver === driver);
+        const current = targets.find(target => target.driver === driver);
+        if (fingerprint(previous?.entries ?? []) === fingerprint(current?.entries ?? [])) continue;
+        this.otherDue.delete(id);
+        if (this.connected[id]) {
+          delete this.connected[id];
+          rosterChanged = true;
+        }
+      }
+      this.targets = targets;
       const target = targets.find(candidate => candidate.driver.model.id === this.selected) ?? targets[0];
       const model = target?.driver.model.id;
       if (model) this.selected = model;
-      const presence = target ? target.entries.map(entry => entry.path.toLowerCase()).sort().join("\n") : "";
+      const presence = target ? fingerprint(target.entries) : "";
       if (presence !== this.presence) {
         this.presence = presence;
         this.generation++;
         this.notice = undefined;
         this.nextRead = 0;
         this.quickUntil = performance.now() + 10000;
-        this.publish({ status: target ? "looking" : "disconnected", model });
+        this.publish((model && this.connected[model]) || { status: target ? "looking" : "disconnected", model });
       } else if (!target) {
         this.publish({ status: "disconnected" });
-      } else if (modelsChanged) {
-        this.onChange();
       }
+      if (rosterChanged) this.onChange();
       return target;
     } catch {
       this.presence = "";
-      this.models = [];
+      this.targets = [];
+      this.otherDue.clear();
+      for (const { model } of drivers) delete this.connected[model.id];
       this.generation++;
       this.publish({ status: "unavailable" });
       return undefined;
@@ -125,13 +149,37 @@ export class MouseController {
 
   private tick(): void {
     const target = this.scan();
-    if (target && !this.pending && !this.busy && performance.now() >= this.nextRead) this.read(target);
+    if (target && !this.pending && !this.busy) {
+      const now = performance.now();
+      if (now >= this.nextRead) this.read(target);
+      else {
+        const other = this.targets.find(candidate => candidate !== target && now >= (this.otherDue.get(candidate.driver.model.id) ?? 0));
+        if (other) this.readOther(other);
+      }
+    }
     this.schedule();
   }
 
   private schedule(): void {
     clearTimeout(this.timer);
-    if (this.running) this.timer = setTimeout(() => this.tick(), this.foreground ? 850 : 5000);
+    if (this.running) this.timer = setTimeout(() => this.tick(), this.visible ? 850 : 5000);
+  }
+
+  private readOther(target: Target): void {
+    const model = target.driver.model.id;
+    const path = fingerprint(target.entries);
+    this.otherDue.set(model, performance.now() + (this.visible ? 4500 : 15000));
+    const update = (state: MouseState) => {
+      const current = this.targets.find(candidate => candidate.driver === target.driver);
+      if (!this.running || !current || fingerprint(current.entries) !== path) return;
+      if (this.remember(model, { ...state, model })) this.onChange();
+    };
+    this.pending = target.driver.query(target.entries, undefined, true)
+      .then(update, () => update({ status: "unavailable" }))
+      .finally(() => {
+        this.pending = undefined;
+        if (this.running && !this.busy && this.nextRead === 0) this.tick();
+      });
   }
 
   private read(target: Target, setting?: MouseSetting): void {
@@ -162,7 +210,7 @@ export class MouseController {
       const connected = this.state.status === "connected";
       if (generation === this.generation) {
         const now = performance.now();
-        const interval = this.foreground ? (connected ? 5000 : now < this.quickUntil ? 650 : 3500)
+        const interval = this.visible ? (connected ? 5000 : now < this.quickUntil ? 650 : 3500)
           : (connected ? 30000 : 10000);
         this.nextRead = now + interval;
       }

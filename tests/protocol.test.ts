@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { viper } from "../src/devices/catalog";
-import { headsetBattery, headsetPacket, headsetReply, pollingCode, pollingHz, viperCharging, viperDpi, viperReport, viperStatus } from "../src/devices/protocol";
+import { headsetBattery, headsetPacket, headsetReply, headsetSetPacket, pollingCode, pollingHz, viperCharging, viperDpi, viperReport, viperStatus } from "../src/devices/protocol";
 import { validDpi } from "../src/devices/mouse-state";
 
 describe("relatórios do HS80 MAX", () => {
@@ -13,6 +13,14 @@ describe("relatórios do HS80 MAX", () => {
     expect(() => headsetReply(Uint8Array.of(1, 1, 2, 3, 0, 0), 6, 1, 2)).toThrow();
     expect(headsetBattery(999)).toBe(99);
     expect(headsetBattery(1001)).toBeUndefined();
+  });
+
+  test("lê e grava a duração de inatividade em quatro bytes", () => {
+    const request = headsetSetPacket(0x0e, 600_000);
+    expect([...request.subarray(0, 9)]).toEqual([2, 9, 1, 0x0e, 0, 0xc0, 0x27, 0x09, 0]);
+    const reply = Uint8Array.of(1, 1, 2, 0, 0xc0, 0x27, 0x09, 0);
+    expect(headsetReply(reply, reply.length, 1, 2, 4)).toBe(600_000);
+    expect(headsetReply(reply, 6, 1, 2, 4)).toBeUndefined();
   });
 });
 

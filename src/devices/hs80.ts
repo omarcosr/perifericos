@@ -1,30 +1,45 @@
 import { delay } from "../win/ffi";
-import { matchingHid, ReportHid } from "../win/hid";
-import { hs80 } from "./catalog";
-import { HEADSET_PACKET_SIZE, headsetPacket, headsetReply } from "./protocol";
+import { hidInterfaces, matchingHid, ReportHid } from "../win/hid";
+import { hs80, hs80v2, type HeadsetModel } from "./catalog";
+import { HEADSET_PACKET_SIZE, headsetPacket, headsetReply, headsetSetPacket } from "./protocol";
+
+const idleEnabled = 0x0d;
+const idleDuration = 0x0e;
+const minute = 60_000;
+export const maximumIdleMinutes = 90;
 
 export class HeadsetLink {
   private lastWrite = -Infinity;
 
-  private constructor(private readonly hid: ReportHid) {}
+  private constructor(private readonly hid: ReportHid, readonly model: HeadsetModel) {}
 
   static async connect(): Promise<HeadsetLink | undefined> {
-    const entries = matchingHid(hs80.match);
-    if (!entries.length) return undefined;
-    if (entries.length !== 1) throw new Error("Há mais de um receptor HS80 MAX conectado.");
-    const device = new HeadsetLink(new ReportHid(entries[0]));
-    try {
-      const receiver = await device.get(0x12, 0);
-      const headset = await device.get(0x12);
-      if (receiver !== 0x0a97 || headset !== 0x0a96) throw new Error("Identificação do HS80 MAX inválida.");
-      return device;
-    } catch (error) {
-      device.close();
-      throw error;
+    const interfaces = hidInterfaces();
+    let failure: unknown;
+    for (const model of [hs80v2, hs80]) {
+      const entries = matchingHid(model.match, interfaces);
+      if (entries.length > 1) {
+        failure = new Error(`Há mais de um receptor ${model.label} conectado.`);
+        continue;
+      }
+      if (!entries.length) continue;
+      let device: HeadsetLink | undefined;
+      try {
+        device = new HeadsetLink(new ReportHid(entries[0]), model);
+        const receiver = await device.get(0x12, 0);
+        const headset = await device.get(0x12);
+        if (receiver !== entries[0].product || headset !== model.child) throw new Error(`Identificação de ${model.label} inválida.`);
+        return device;
+      } catch (error) {
+        device?.close();
+        failure = error;
+      }
     }
+    if (failure) throw failure;
+    return undefined;
   }
 
-  private async send(packet: Uint8Array, child = 1): Promise<number> {
+  private async send(packet: Uint8Array, child = 1, replySize: 2 | 4 = 2): Promise<number> {
     const wait = 50 - (performance.now() - this.lastWrite);
     if (wait > 0) await delay(wait);
     await this.hid.transfer(packet, true);
@@ -32,7 +47,7 @@ export class HeadsetLink {
     const reply = new Uint8Array(HEADSET_PACKET_SIZE);
     for (let i = 0; i < 6; i++) {
       const length = await this.hid.transfer(reply, false);
-      const value = headsetReply(reply, length, child, packet[2]);
+      const value = headsetReply(reply, length, child, packet[2], replySize);
       if (value !== undefined) return value;
     }
     throw new Error("Resposta do HS80 MAX inválida.");
@@ -43,10 +58,37 @@ export class HeadsetLink {
   }
 
   private set(property: number, value: number): Promise<number> {
-    const packet = headsetPacket(1, 1, property);
-    packet[5] = value & 255;
-    packet[6] = value >> 8;
-    return this.send(packet);
+    return this.send(headsetSetPacket(property, value));
+  }
+
+  async idleMinutes(): Promise<number> {
+    const enabled = await this.get(idleEnabled);
+    if (enabled === 0) return 0;
+    if (enabled !== 1) throw new Error("Estado do temporizador inválido.");
+    const duration = await this.send(headsetPacket(1, 2, idleDuration), 1, 4);
+    const minutes = duration / minute;
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > maximumIdleMinutes) {
+      throw new Error("Duração do temporizador fora da faixa.");
+    }
+    return minutes;
+  }
+
+  async setIdleMinutes(minutes: number, previous: number): Promise<number> {
+    if (!Number.isInteger(minutes) || minutes < 0 || minutes > maximumIdleMinutes) {
+      throw new Error("Duração do temporizador fora da faixa.");
+    }
+    if (minutes === 0) await this.set(idleEnabled, 0);
+    else {
+      if (previous === 0) await this.set(idleEnabled, 1);
+      try { await this.set(idleDuration, minutes * minute); }
+      catch (error) {
+        if (previous === 0) {
+          try { await this.set(idleEnabled, 0); } catch { /* The receiver may have disconnected. */ }
+        }
+        throw error;
+      }
+    }
+    return this.idleMinutes();
   }
 
   async restoreLights(): Promise<void> { await this.set(3, 1); }

@@ -10,10 +10,18 @@ export function headsetPacket(child: number, command: number, property = 0): Uin
   return packet;
 }
 
-export function headsetReply(packet: Uint8Array, length: number, child: number, command: number): number | undefined {
-  if (length < 6 || packet[0] !== 1 || packet[1] !== child || packet[2] !== command) return undefined;
+export function headsetSetPacket(property: number, value: number): Uint8Array {
+  const packet = headsetPacket(1, 1, property);
+  new DataView(packet.buffer).setUint32(5, value, true);
+  return packet;
+}
+
+export function headsetReply(packet: Uint8Array, length: number, child: number, command: number, size: 2 | 4 = 2): number | undefined {
+  if (length < 4 || packet[0] !== 1 || packet[1] !== child || packet[2] !== command) return undefined;
   if (packet[3]) throw new Error(`O headset recusou o comando (${packet[3]}).`);
-  return packet[4] | (packet[5] << 8);
+  if (Math.min(length, packet.byteLength) < 4 + size) return undefined;
+  const data = new DataView(packet.buffer, packet.byteOffset, packet.byteLength);
+  return size === 4 ? data.getUint32(4, true) : data.getUint16(4, true);
 }
 
 export function headsetBattery(raw: number): number | undefined {

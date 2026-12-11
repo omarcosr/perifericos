@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { createTestRenderer } from "@tarve/core";
 import type { NodeSnapshot, Snapshot } from "@tarve/core/protocol";
-import { hs80, mchoseK7, viper } from "../src/devices/catalog";
+import { hs80, hs80v2, mchoseK7, viper } from "../src/devices/catalog";
 import { K7_RATES } from "../src/devices/mchose-protocol";
 import { Panel, type PanelActions, type PanelState } from "../src/ui/panel";
 import { invalidTrayColor, trayDevices } from "../src/ui/tray-settings";
@@ -21,10 +21,10 @@ const [width, height] = dimensions;
 const headset = scenario.startsWith("headset");
 const state: PanelState = {
   visible: true, dark: scheme === "dark", tab: scenario.startsWith("home") ? "home" : headset ? "headset" : "mouse",
-  headset: { status: "connected", battery: 37, hardwareMuted: false, windowsMuted: false },
+  headset: { status: "connected", model: hs80.id, battery: 37, hardwareMuted: false, windowsMuted: false },
   mouse: { status: "connected", model: viper.id, wireless: true, battery: 95, dpi: { x: 1300, y: 1300 }, polling: 1000,
     rates: [125, 500, 1000, 2000, 4000, 8000] },
-  mouseModels: [viper.id],
+  connectedMice: {},
   mouseBusy: false, startup: false, startupPending: false, startupAvailable: true, settingsOpen: false,
   preferences: { lightsOff: true, onUnmute: 1, onMute: 2,
     tray: { headset: { style: "classic", numberSize: trayNumberSize.default }, mouse: { style: "classic", numberSize: trayNumberSize.default } } },
@@ -37,6 +37,9 @@ const k7State: PanelState["mouse"] = { status: "connected", model: mchoseK7.id, 
   dpi: { x: 1600, y: 1600 }, polling: 2000, rates: K7_RATES, dpiStage: 2, profile: 0 };
 switch (scenario) {
   case "headset-off": state.headset = { status: "disconnected" }; break;
+  case "headset-v2":
+    state.headset = { ...state.headset, model: hs80v2.id, battery: 67, charging: true, idleTimer: { minutes: 10 } };
+    break;
   case "headset-muted":
     state.headset = { ...state.headset, battery: 8, windowsMuted: true };
     state.startupPending = true;
@@ -44,7 +47,7 @@ switch (scenario) {
   case "headset-no-battery": delete state.headset.battery; state.headset.hardwareMuted = true; break;
   case "headset-charging": state.headset = { ...state.headset, battery: 17, charging: true }; break;
   case "headset-charge-no-battery": state.headset = { ...state.headset, battery: undefined, charging: true }; break;
-  case "mouse-off": state.mouse = { status: "disconnected" }; state.mouseModels = []; break;
+  case "mouse-off": state.mouse = { status: "disconnected" }; break;
   case "mouse-waiting": state.mouse = { status: "waiting", model: viper.id }; break;
   case "mouse-busy": state.mouseBusy = true; break;
   case "mouse-no-dpi": delete state.mouse.dpi; state.dpi = ""; break;
@@ -54,25 +57,31 @@ switch (scenario) {
     break;
   case "mouse-k7":
     state.mouse = k7State;
-    state.mouseModels = [mchoseK7.id];
     state.dpi = "1600";
     state.rate = "2000";
     break;
   case "home-off":
     state.headset = { status: "disconnected" };
     state.mouse = { status: "disconnected" };
-    state.mouseModels = [];
+    break;
+  case "home-receiver":
+    state.headset = { status: "disconnected" };
+    state.mouse = { status: "waiting", model: viper.id };
+    break;
+  case "home-v2":
+    state.headset = { ...state.headset, model: hs80v2.id, battery: 67 };
+    state.mouse = { status: "waiting", model: viper.id };
     break;
   case "home-all":
     state.headset.charging = true;
-    state.mouseModels = [viper.id, mchoseK7.id];
     break;
-  case "home": break;
-  case "mouse-picker": state.mouseModels = [viper.id, mchoseK7.id]; break;
+  case "home": case "home-hotplug": case "mouse-picker": break;
   case "updates": break;
   case "headset": case "mouse": break;
   default: throw new Error(`Cenário desconhecido: ${scenario}`);
 }
+if (state.mouse.model && state.mouse.status === "connected") state.connectedMice[state.mouse.model] = state.mouse;
+if (scenario === "home-all" || scenario === "mouse-picker") state.connectedMice[mchoseK7.id] = k7State;
 
 const events: string[] = [];
 function showAvailableUpdate(): void {
@@ -111,6 +120,7 @@ const actions: PanelActions = {
     render.app.update();
   },
   sound(key, value) { state.preferences[key] = value; render.app.update(); },
+  setIdleMinutes(minutes) { state.headset.idleTimer = { minutes }; render.app.update(); },
   preview(value) { events.push(`preview:${value}`); },
   unmute() { events.push("unmute"); },
   selectMouse(value) {
@@ -172,47 +182,47 @@ function verifyLayout(snapshot: Snapshot, layout = size): void {
     assert(snapshot.nodes.some(node => node.text === "Versão instalada 0.5.0"));
     return;
   }
-  const tabs = ["tab-home", "tab-headset", "tab-mouse"].map(find);
+  assert.equal(has("tab-headset"), state.headset.status === "connected");
+  assert.equal(has("tab-mouse"), Object.keys(state.connectedMice).length > 0);
+  const tabs = ["tab-home", "tab-headset", "tab-mouse"].filter(has).map(find);
   for (const tab of tabs) {
     aligned(tab.y, tabs[0].y, "Altura da navegação");
     assert(right(tab) < find("open-settings").x, "Ações da janela e abas não se sobrepõem");
   }
   if (layout === "normal" || layout === "wide") assert.equal(scroll.scrollMax, 0);
 
-  if (state.tab === "home") {
-    find("gallery-title");
+  if (has("gallery-title")) {
     assert(!has("device-controls"));
-    const first = find(`open-${hs80.id}`);
-    const second = find(`open-${state.mouse.model ?? "mouse"}`);
-    assert(right(second) <= right(scroll));
+    const connected = [
+      ...(state.headset.status === "connected" ? [state.headset.model ?? hs80.id] : []),
+      ...Object.values(state.connectedMice).flatMap(mouse => mouse.model ? [mouse.model] : []),
+    ];
+    const cards = snapshot.nodes.filter(node => /^open-(corsair|razer|mchose)-[\w-]+$/.test(node.id));
+    assert.deepEqual(cards.map(node => node.id), connected.map(id => `open-${id}`));
+    assert(!has("open-mouse"), "A galeria não inclui um cartão de dispositivo ausente.");
+    assert(!snapshot.nodes.some(node => node.text === "Receptor ou cabo detectado"));
+    if (!connected.length) {
+      find("device-gallery-empty");
+      assert(!snapshot.nodes.some(node => node.id.startsWith("battery-reading")));
+      return;
+    }
     const gallery = find("device-gallery");
-    aligned(first.x, gallery.x, "Margem esquerda da galeria");
-    if (layout === "compact") {
-      aligned(second.x, first.x, "Coluna dos dispositivos");
-      assert(second.y >= bottom(first) + 16);
-    } else {
-      aligned(second.y, first.y, "Linha dos dispositivos");
-      aligned(second.x - right(first), 16, "Espaço entre os dispositivos");
-      assert(find(`photo-${hs80.id}`).height >= 200);
+    aligned(cards[0].x, gallery.x, "Margem esquerda da galeria");
+    for (let index = 1; index < cards.length; index++) {
+      const previous = cards[index - 1], card = cards[index];
+      assert(right(card) <= right(scroll));
+      if (layout === "compact") {
+        aligned(card.x, previous.x, "Coluna dos dispositivos");
+        assert(card.y >= bottom(previous) + 16);
+      } else if (card.y === previous.y) {
+        aligned(card.x - right(previous), 16, "Espaço entre os dispositivos");
+      }
     }
     if (scenario === "home-all") {
-      const third = find(`open-${mchoseK7.id}`);
-      if (layout === "compact") {
-        aligned(third.x, second.x, "Coluna do terceiro dispositivo");
-        assert(third.y >= bottom(second) + 16);
-        assert(scroll.scrollMax > 0 && scroll.scrollMax < 160, "A rolagem termina logo após o terceiro dispositivo");
-      } else {
-        aligned(third.y, second.y, "Terceiro dispositivo");
-      }
-      aligned(right(third), right(gallery), "Margem direita da galeria");
-      assert(snapshot.nodes.some(node => node.text === "Receptor ou cabo detectado"));
       assert.equal(find(`battery-status-${hs80.id}`).text, "Carregando");
-      assert(!has(`battery-reading-${mchoseK7.id}`), "O mouse sem leitura não deve exibir bateria");
-    } else {
-      aligned(right(second), right(gallery), "Margem direita da galeria");
-      assert.equal(scroll.scrollMax, 0, "A galeria com dois dispositivos cabe sem rolagem");
+      assert.equal(find(`battery-reading-${mchoseK7.id}`).text, "18%");
     }
-    if (scenario === "home-off") assert(!snapshot.nodes.some(node => node.id.startsWith("battery-reading")));
+    if (layout === "compact" && cards.length < 3) assert.equal(scroll.scrollMax, 0);
     return;
   }
 
@@ -220,11 +230,8 @@ function verifyLayout(snapshot: Snapshot, layout = size): void {
   const photo = find("device-photo");
   aligned(find("panel-brand").x, overview.x, "Recuo da barra de título");
   const device = state.tab === "headset" ? state.headset : state.mouse;
-  if (device.status !== "connected") {
-    find("device-notice");
-    assert(!has("battery-reading") && !has("device-controls"));
-    return;
-  }
+  assert.equal(device.status, "connected");
+  if (scenario === "headset-v2") assert.equal(find("device-name").text, hs80v2.label);
   const controls = find("device-controls");
   assert(right(controls) <= right(scroll));
   const split = photo.height === 216;
@@ -250,6 +257,11 @@ function verifyLayout(snapshot: Snapshot, layout = size): void {
 
   if (state.tab === "headset") {
     assert(!has("startup"), "A inicialização pertence ao popup");
+    assert.equal(has("headset-power"), state.headset.idleTimer !== undefined);
+    if (state.headset.idleTimer) {
+      const timer = find("headset-idle-time-trigger");
+      aligned(right(timer), right(find("sound-active-preview")), "Borda direita dos controles do headset");
+    }
     for (const id of ["sound-active", "sound-muted"]) {
       const field = find(`${id}-trigger`);
       const button = find(`${id}-preview`);
@@ -516,9 +528,30 @@ try {
   verifyLayout(snapshot);
   await render.capture(resolve(folder, `${name}.png`));
   await Bun.write(resolve(folder, `${name}.json`), JSON.stringify(snapshot, null, 2));
+  if (scenario === "home-hotplug") {
+    await locate(`open-${hs80.id}`).click();
+    await locate("device-controls").waitFor();
+    state.headset = { status: "disconnected" };
+    render.app.update();
+    await locate("gallery-title").waitFor();
+    verifyLayout(await render.inspect());
+    delete state.connectedMice[viper.id];
+    state.mouse = { status: "waiting", model: viper.id };
+    render.app.update();
+    await locate("device-gallery-empty").waitFor();
+    verifyLayout(await render.inspect());
+  }
   if (scenario === "headset" && size === "normal") {
     await verifyControls();
     await verifyResize();
+  }
+  if (scenario === "headset-v2" && size === "normal") {
+    await locate("headset-idle-time-trigger").press("Space");
+    await locate("headset-idle-time-option-30").waitFor();
+    verifyPopup(await render.inspect(), "headset-idle-time");
+    await render.capture(resolve(folder, `${name}-temporizador.png`));
+    await locate("headset-idle-time-option-30").click();
+    await wait(() => state.headset.idleTimer?.minutes === 30);
   }
   if (scenario === "mouse" && size === "normal") await verifyDpiSlider();
   if (scenario === "mouse-picker") await verifyMousePicker();
