@@ -3,6 +3,7 @@ import { readWidePointer, WindowsError } from "./kernel";
 
 const ole = dll("ole32", {
   CoInitializeEx: { args: ["i64", "u32"], returns: "i32" },
+  CoTaskMemFree: { args: ["i64"], returns: "void" },
   CoUninitialize: { args: [], returns: "void" },
   CoCreateInstance: { args: ["buffer", "i64", "u32", "buffer", "buffer"], returns: "i32" },
   PropVariantClear: { args: ["buffer"], returns: "i32" },
@@ -17,6 +18,50 @@ const IID_VOLUME = guid("5cdf2c82-841e-4546-9722-0cf74078229a");
 const FRIENDLY_NAME = new Uint8Array(20);
 FRIENDLY_NAME.set(guid("a45c254e-df1c-4efd-8020-67d146a850e0"));
 view(FRIENDLY_NAME).setUint32(16, 14, true);
+
+const FORM_FACTOR = new Uint8Array(20);
+FORM_FACTOR.set(guid("1da5d803-d492-4edd-8c23-e0c0ffee7f0e"));
+
+export interface AudioOutput {
+  id: `audio-${string}`;
+  name: string;
+  muted?: boolean;
+}
+
+function outputInfo(device: bigint, name: string, change?: { id: string; muted: boolean }): AudioOutput | undefined {
+  const out = new Uint8Array(8);
+  check(call(device, 4, [0, address(out)]), "OpenPropertyStore");
+  const store = pointer(out);
+  const value = new Uint8Array(VARIANT_SIZE);
+  let factor = -1;
+  try {
+    if (call(store, 5, [address(FORM_FACTOR), address(value)]) >= 0 && view(value).getUint16(0, true) === VT_UI4)
+      factor = view(value).getUint32(8, true);
+  } finally { ole.PropVariantClear(value); release(store); }
+  if (!isHeadphone(name, factor)) return;
+  check(call(device, 5, [address(out)]), "IMMDevice.GetId");
+  const raw = pointer(out);
+  let id: AudioOutput["id"];
+  try { id = `audio-${encodeURIComponent(readWidePointer(raw))}`; }
+  finally { ole.CoTaskMemFree(raw); }
+  const result: AudioOutput = { id, name };
+  if (call(device, 3, [address(IID_VOLUME), 23, 0n, address(out)]) < 0) return result;
+  const volume = pointer(out);
+  try {
+    const mute = new Uint8Array(4);
+    if (change?.id === id) check(call(volume, 14, [change.muted ? 1 : 0, 0n]), "SetMute");
+    if (call(volume, 15, [address(mute)]) >= 0) result.muted = !!view(mute).getInt32(0, true);
+    return result;
+  } finally { release(volume); }
+}
+
+export function isHeadphone(name: string, factor: number) {
+  // Windows Headphones = 3, Headset = 5. Some USB drivers report Speakers.
+  if (!name || /hs80\s*(v2\s*)?max|virtual|sonar|voicemeeter|vb-audio/i.test(name)) return false;
+  return factor === 3 || factor === 5 ||
+    /\b(headsets?|headphones?|earbuds?|earphones?|fones? de ouvido|airpods?)\b/i.test(name) ||
+    /\b(arctis|blackshark|kraken|barracuda|hyperx cloud|corsair (hs\d+|virtuoso|void)|astro a[345]0|g[79]33|g735|g435|wh-1000xm\d|wf-1000xm\d)\b/i.test(name);
+}
 
 const VT_I4 = 3;
 const VT_UI4 = 19;
@@ -86,7 +131,7 @@ export interface CaptureEndpoint {
 export class CoreAudio {
   private initialized = false;
 
-  private enumerate(use: (device: bigint, name: string) => void): void {
+  private enumerate(use: (device: bigint, name: string) => void, flow = 1): void {
     if (!this.initialized) {
       // The device loop and its COM calls all run on the JS thread.
       const result = ole.CoInitializeEx(0n, 2);
@@ -98,7 +143,7 @@ export class CoreAudio {
     const enumerator = pointer(out);
     let collection = 0n;
     try {
-      check(call(enumerator, 3, [1, 1, address(out)]), "EnumAudioEndpoints");
+      check(call(enumerator, 3, [flow, 1, address(out)]), "EnumAudioEndpoints");
       collection = pointer(out);
       const count = new Uint8Array(4);
       check(call(collection, 3, [address(count)]), "IMMDeviceCollection.GetCount");
@@ -112,6 +157,15 @@ export class CoreAudio {
       release(collection);
       release(enumerator);
     }
+  }
+
+  outputs(change?: { id: string; muted: boolean }): AudioOutput[] {
+    const outputs: AudioOutput[] = [];
+    this.enumerate((device, name) => {
+      const info = outputInfo(device, name, change);
+      if (info) outputs.push(info);
+    }, 0);
+    return outputs.sort((a, b) => a.id.localeCompare(b.id));
   }
 
   names(): string[] {

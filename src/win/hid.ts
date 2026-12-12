@@ -9,6 +9,7 @@ const setup = dll("setupapi", {
   SetupDiDestroyDeviceInfoList: { args: ["i64"], returns: "i32" },
 });
 const hid = dll("hid", {
+  HidD_FlushQueue: { args: ["i64"], returns: "u8" },
   HidD_GetHidGuid: { args: ["buffer"], returns: "void" },
   HidD_GetAttributes: { args: ["i64", "buffer"], returns: "u8" },
   HidD_GetPreparsedData: { args: ["i64", "buffer"], returns: "u8" },
@@ -254,6 +255,10 @@ export class ReportHid {
     const transferred = view(this.count).getUint32(0, true);
     if (transferred < minimum || (write && transferred !== packet.length)) throw new Error("Relatório HID incompleto.");
     return transferred;
+  }
+
+  discardPendingReports(): void {
+    if (!hid.HidD_FlushQueue(this.handle)) throw new WindowsError("HidD_FlushQueue");
   }
 
   cancel(): void { kernel.CancelIoEx(this.handle, this.overlapped); }

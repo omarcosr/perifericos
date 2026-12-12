@@ -26,6 +26,8 @@ export class MouseController {
   private presence = "";
   private selected?: MouseModelId;
   private generation = 0;
+  private scanFailed = false;
+  private readonly retrying = new Set<MouseModelId>();
   private nextRead = 0;
   private quickUntil = 0;
 
@@ -105,6 +107,7 @@ export class MouseController {
   private scan(): Target | undefined {
     try {
       const entries = hidInterfaces(this.inventory ? this.containers : undefined);
+      this.scanFailed = false;
       for (const path of this.containers.keys()) if (!entries.some(e => e.path === path)) this.containers.delete(path);
       for (const path of this.otherReceivers) if (!entries.some(e => e.path === path)) this.otherReceivers.delete(path);
       const available = entries.filter(entry => !this.otherReceivers.has(entry.path));
@@ -124,6 +127,7 @@ export class MouseController {
         const previous = this.targets.find(target => target.driver === driver);
         const current = targets.find(target => target.driver === driver);
         if (fingerprint(previous?.entries ?? []) === fingerprint(current?.entries ?? [])) continue;
+        this.retrying.delete(id);
         this.otherDue.delete(id);
         if (this.connected[id]) {
           delete this.connected[id];
@@ -148,6 +152,11 @@ export class MouseController {
       if (rosterChanged) this.onChange();
       return target;
     } catch {
+      if (!this.scanFailed) {
+        this.scanFailed = true;
+        return undefined;
+      }
+      this.retrying.clear();
       this.presence = "";
       this.targets = [];
       this.otherDue.clear();
@@ -176,6 +185,16 @@ export class MouseController {
     if (this.running) this.timer = setTimeout(() => this.tick(), this.visible ? 850 : 5000);
   }
 
+  private retry(model: MouseModelId, state: MouseState): boolean {
+    if (this.connected[model] && !state.sharedReceiver && (state.status === "waiting" || state.status === "unavailable")
+        && !this.retrying.has(model)) {
+      this.retrying.add(model);
+      return true;
+    }
+    this.retrying.delete(model);
+    return false;
+  }
+
   private readOther(target: Target): void {
     const model = target.driver.model.id;
     const path = fingerprint(target.entries);
@@ -184,6 +203,10 @@ export class MouseController {
       const current = this.targets.find(candidate => candidate.driver === target.driver);
       if (!this.running || !current || fingerprint(current.entries) !== path) return;
       if (state.sharedReceiver) this.otherReceivers.add(state.sharedReceiver);
+      if (this.retry(model, state)) {
+        this.otherDue.set(model, 0);
+        return;
+      }
       if (this.remember(model, { ...state, model })) this.onChange();
     };
     this.pending = target.driver.query(target.entries, undefined, true)
@@ -202,6 +225,7 @@ export class MouseController {
       if (generation !== this.generation) return;
       if (result.sharedReceiver) this.otherReceivers.add(result.sharedReceiver);
       const state = { ...result, model };
+      if (!setting && this.retry(model, state)) return;
       if (this.state.status === "connected" && state.status === "waiting") this.quickUntil = performance.now() + 5000;
       this.publish(batteryOnly && state.status === "connected" && state.path === this.state.path
         ? { ...this.state, ...state } : state);
@@ -216,7 +240,7 @@ export class MouseController {
     }).catch(error => {
       if (generation !== this.generation) return;
       if (setting) this.notice = { text: error instanceof Error ? error.message : "Não foi possível aplicar o ajuste.", error: true };
-      else this.publish({ status: "unavailable", model });
+      else if (!this.retry(model, { status: "unavailable" })) this.publish({ status: "unavailable", model });
     }).finally(() => {
       this.pending = undefined;
       if (setting) this.busy = false;
@@ -225,7 +249,7 @@ export class MouseController {
         const now = performance.now();
         const interval = this.visible ? (connected ? 5000 : now < this.quickUntil ? 650 : 3500)
           : (connected ? 30000 : 10000);
-        this.nextRead = now + interval;
+        this.nextRead = this.retrying.has(model) ? 0 : now + interval;
       }
       if (setting) this.onChange();
       if (this.running && (generation !== this.generation || (this.foreground && batteryOnly))) this.refreshReading();

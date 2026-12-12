@@ -26,6 +26,16 @@ Para manter o controle em segundo plano ao entrar na conta, abra **Configuraçõ
 
 ## Dispositivos compatíveis
 
+### Headsets na versão 0.9.0
+
+O Periféricos usa o [HeadsetControl 4.3.0](https://github.com/Sapd/HeadsetControl/releases/tag/4.3.0) para consultar bateria e oferecer os controles anunciados por cada modelo. O catálogo inclui 118 pares USB distintos. Um identificador pode representar uma família ou um receptor. A disponibilidade dos ajustes depende do firmware.
+
+O auxiliar oficial para Windows x64 é baixado no primeiro uso em `%LOCALAPPDATA%\PerifericosTarve\HeadsetControl`. O app confere o SHA-256 antes de usá-lo e executa consultas pontuais. A primeira consulta requer acesso ao GitHub. O HS80 MAX e o HS80 v2 MAX mantêm a integração nativa. O HS80 MAX original usa o auxiliar para ajustar o retorno do microfone.
+
+Fones sem integração específica podem aparecer como saídas de áudio do Windows. Nesse caso, é possível silenciar a saída quando o Windows oferece esse controle. Um receptor pode manter a saída disponível com o fone desligado.
+
+### Controles por dispositivo
+
 | Dispositivo | Conexão | Controles |
 | --- | --- | --- |
 | **Corsair HS80 MAX** | Receptor USB de 2,4 GHz | Bateria, estado de carga, LEDs dos logotipos e da ponta do microfone, mudo pela haste e sons ao ativar e silenciar. |

@@ -11,28 +11,30 @@ export const maximumIdleMinutes = 90;
 export class HeadsetLink {
   private lastWrite = -Infinity;
 
-  private constructor(private readonly hid: ReportHid, readonly model: HeadsetModel) {}
+  private constructor(private readonly hid: ReportHid, readonly model: HeadsetModel, private readonly path: string) {}
+
+  receiverPresent(): boolean {
+    return hidInterfaces().some(entry => entry.path === this.path);
+  }
 
   static async connect(): Promise<HeadsetLink | undefined> {
     const interfaces = hidInterfaces();
     let failure: unknown;
     for (const model of [hs80v2, hs80]) {
       const entries = matchingHid(model.match, interfaces);
-      if (entries.length > 1) {
-        failure = new Error(`Há mais de um receptor ${model.label} conectado.`);
-        continue;
-      }
-      if (!entries.length) continue;
-      let device: HeadsetLink | undefined;
-      try {
-        device = new HeadsetLink(new ReportHid(entries[0]), model);
-        const receiver = await device.get(0x12, 0);
-        const headset = await device.get(0x12);
-        if (receiver !== entries[0].product || headset !== model.child) throw new Error(`Identificação de ${model.label} inválida.`);
-        return device;
-      } catch (error) {
-        device?.close();
-        failure = error;
+      for (const entry of entries) {
+        let device: HeadsetLink | undefined;
+        try {
+          device = new HeadsetLink(new ReportHid(entry), model, entry.path);
+          const receiver = await device.get(0x12, 0);
+          let headset = await device.get(0x12);
+          if (headset !== model.child) headset = await device.get(0x12);
+          if (receiver !== entry.product || headset !== model.child) throw new Error(`Identificação de ${model.label} inválida.`);
+          return device;
+        } catch (error) {
+          device?.close();
+          failure = error;
+        }
       }
     }
     if (failure) throw failure;
@@ -42,6 +44,9 @@ export class HeadsetLink {
   private async send(packet: Uint8Array, child = 1, replySize: 2 | 4 = 2): Promise<number> {
     const wait = 50 - (performance.now() - this.lastWrite);
     if (wait > 0) await delay(wait);
+    // GET replies echo the command, but not the property. Old reports could
+    // otherwise be mistaken for the next microphone, identity or battery read.
+    this.hid.discardPendingReports();
     await this.hid.transfer(packet, true);
     this.lastWrite = performance.now();
     const reply = new Uint8Array(HEADSET_PACKET_SIZE);

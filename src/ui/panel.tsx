@@ -1,3 +1,5 @@
+import { settings, valid, type HCId, type HCItem } from "../devices/headsetcontrol";
+import type { AudioOutput } from "../win/audio";
 import {
   Button, Column, Dialog as TarveDialog, Icon, Image, Input, Progress, Row, Scroll, Slider, Spinner, Switch, Text, TitleBar, View,
   Window, viewport, type Style, type SvgNode,
@@ -31,6 +33,9 @@ export interface PanelState {
   mouse: MouseState;
   connectedMice: Partial<Record<MouseModelId, MouseState>>;
   peripherals: Peripheral[];
+  outputs?: AudioOutput[];
+  hc?: HCItem[];
+  hcEdit?: { id: HCId; key: string; value: string };
   externalDraft?: { id: PeripheralId; edit: Edit };
   mouseBusy: boolean;
   mouseNotice?: { text: string; error: boolean };
@@ -51,6 +56,9 @@ export interface PanelState {
 }
 export interface PanelActions {
   tab(next: Tab): void;
+  editHC?(id: HCId, key: string, value: string): void;
+  applyHC?(item: HCItem, key: string, value: string): void;
+  muteOutput?(id: string, muted: boolean): void;
   toggleDeviceControls(device: DeviceModelId): void;
   close(): void;
   lightsOff(enabled: boolean): void;
@@ -65,6 +73,7 @@ export interface PanelActions {
   preview(sound: number): void;
   unmute(): void;
   setIdleMinutes(minutes: number): void;
+  setSidetone?(level:number):void;
   editDpi(value: string): void;
   selectRate(value: string): void;
   applyMouse(kind: "dpi" | "polling", value: number, model: MouseModelId | undefined): void;
@@ -148,7 +157,7 @@ function Battery({ level, charging, dark, deviceId, compact }: {
   </Column>;
 }
 
-type DeviceModelId = HeadsetModelId | MouseModelId | PeripheralId;
+type DeviceModelId = HCId | AudioOutput["id"] | HeadsetModelId | MouseModelId | PeripheralId;
 interface GalleryDevice {
   id: DeviceModelId;
   tab: DeviceTab;
@@ -159,6 +168,8 @@ interface GalleryDevice {
   battery?: number;
   charging?: boolean;
   peripheral?: Peripheral;
+  output?: AudioOutput;
+  hc?: HCItem;
 }
 
 export function isMouseModel(device: DeviceModelId | undefined): device is MouseModelId {
@@ -175,6 +186,16 @@ function connectedDevices(state: PanelState): GalleryDevice[] {
     const { model = hs80.id, battery, charging } = state.headset;
     const label = headsetModels[model].label;
     items.push({ id: model, tab: "headset", label, brand: "Corsair", model: label.slice(8), status: "Receptor USB", battery, charging });
+  }
+  for (const hc of state.hc ?? []) {
+    items.push({id:hc.id, hc, tab:"headset", label:hc.name, brand:hc.data.vendor || "HeadsetControl", model:hc.name,
+      status:"HeadsetControl", battery:hc.battery, charging:hc.charging});
+  }
+  for (const output of state.outputs ?? []) {
+    const normalized = (v:string) => v.toLowerCase().replace(/[^a-z0-9]/g,"");
+    if(state.hc?.some(h=>normalized(h.name).length>=5 && normalized(output.name).includes(normalized(h.name))))continue;
+    items.push({ id: output.id, output, tab: "headset", label: output.name, brand: "Áudio do Windows",
+      model: output.name, status: "Saída disponível" });
   }
   for (const mouse of Object.values(state.connectedMice)) {
     if (!mouse.model || mouse.status !== "connected") continue;
@@ -216,14 +237,14 @@ export function activeTab(state: PanelState): Tab {
 const highlight = "var(--success)";
 const ellipsis: Style = { whiteSpace: "nowrap", textOverflow: "ellipsis", minWidth: 0, overflow: "hidden", lineClamp: 1 };
 const dot: Style = { width: 6, height: 6, radius: 3, background: highlight, shrink: 0 };
-const surfaceMotion: Style = { motionSafe: { animation: {
-  from: { opacity: 0.75 }, to: { opacity: 1 },
-  duration: 120, easing: "easeOut", iterations: 1,
-} } };
+
 
 function DeviceVisual({ device, width, height }: {
   device: GalleryDevice; width: number; height: number;
 }) {
+  if (device.output || device.hc) return <Column align="center" justify="center" style={{ height, width: "100%" }}>
+    <Icon iconNode={glyphs.headset} size={Math.min(64, height, width)} color={muted} />
+  </Column>;
   const p = device.peripheral;
   if (p && !productPhoto(device.id, device.label)) {
     const rows = [
@@ -308,6 +329,8 @@ function Connection({ device }: { device: GalleryDevice }) {
 }
 
 function PowerReading({ device, dark }: { device: GalleryDevice; dark: boolean }) {
+  if (device.hc && device.battery === undefined && !device.charging) return <Text size={13} color={muted}>HeadsetControl</Text>;
+  if (device.output) return <Text size={13} color={muted}>{device.output.muted === undefined ? "Disponível" : device.output.muted ? "Som silenciado" : "Som ativo"}</Text>;
   if (device.peripheral && device.battery === undefined && !device.charging)
     return <Row gap={8} align="center" style={{ height: 30 }}>
       <View style={dot} />
@@ -455,7 +478,7 @@ function Overview({ devices, state, actions, availableWidth }: {
       </Row> : null}
     </Row>
     {state.discovering ? <Column id="device-discovery" justify="center" align="center" gap={12} style={{ minHeight: 320 }}>
-      <Spinner size={22} /><Text size={14} color={muted}>Buscando dispositivos…</Text>
+      <Text size={14} color={muted}>Buscando dispositivos…</Text>
     </Column> : count && showcase ? <Showcase devices={devices} state={state} actions={actions} width={availableWidth}
       height={Math.min(588, panelHeightPx() - 48 - 60 - (denseControls() ? 16 : 32) - 2)} /> : count ? <Column gap={16}>
       {Array.from({ length: Math.ceil(count / columns) }, (_, i) =>
@@ -480,7 +503,7 @@ function Overview({ devices, state, actions, availableWidth }: {
 function DevicePanel({ device, state, actions, availableWidth }: {
   device: GalleryDevice; state: PanelState; actions: PanelActions; availableWidth: number;
 }) {
-  const hasPhoto = !device.peripheral || !!photoUrl(device.label);
+  const hasPhoto = !device.hc && !device.output && (!device.peripheral || !!photoUrl(device.label));
   const compact = availableWidth < 632 || !hasPhoto;
   const photoWidth = compact ? 84 : Math.min(Math.floor(availableWidth * 0.43), availableWidth - 384);
   const Layout = compact ? Column : Row;
@@ -493,12 +516,12 @@ function DevicePanel({ device, state, actions, availableWidth }: {
   const tight = denseControls();
   const panelHeight = Math.min(588, panelHeightPx() - (tight ? 114 : 142));
   const timerError = state.headset.idleTimer?.error;
-  const feedback = device.peripheral
+  const feedback = device.output || device.hc ? undefined : device.peripheral
     ? device.peripheral.busy ? { text: "Conferindo o ajuste…", error: false } : device.peripheral.notice
     : device.tab === "headset" ? (state.headsetNotice || timerError) ? { text: state.headsetNotice || timerError, error: true } : undefined
     : controls.mouseNotice;
   const settingsWidth = availableWidth - (compact ? 0 : photoWidth + 16);
-  const side = device.tab === "mouse" ? "Desempenho" : device.tab === "keyboard" ? "Teclado" : "Áudio e energia";
+  const side = device.output ? "Saída de áudio" : device.tab === "mouse" ? "Desempenho" : device.tab === "keyboard" ? "Teclado" : "Áudio e energia";
   return <Column id="device-gallery" gap={tight ? 8 : 20}>
     <Row id="device-summary" gap={12} align="center" style={{ height: 40 }}>
       <Button id={`open-${device.id}`} variant="outline" size="sm"
@@ -540,13 +563,51 @@ function DevicePanel({ device, state, actions, availableWidth }: {
             style={{ flex: 1, minWidth: 0, lineHeight: 1.4 }}>{feedback.text}</Text>
             : <Text size={16} weight={650}>{device.peripheral && !device.peripheral.controls.length ? "Informações" : side}</Text>}
         </Row>
-        {device.peripheral ? <PeripheralControls device={device.peripheral} state={state} actions={actions} />
+        {device.hc ? <HCControls item={device.hc} state={state} actions={actions} /> : device.output ? <Column padding={16} gap={16}>
+          <Text size={15} weight={600}>{device.label}</Text>
+          <Text size={13} color={muted}>Saída disponível no Windows. A conexão sem fio e a bateria não são informadas pelo sistema.</Text>
+          {device.output.muted !== undefined ? <Button variant="outline" onClick={() => actions.muteOutput?.(device.id, !device.output?.muted)}>
+            {device.output.muted ? "Reativar som" : "Silenciar saída"}
+          </Button> : null}
+        </Column> : device.peripheral ? <PeripheralControls device={device.peripheral} state={state} actions={actions} />
           : <Column style={rowDivider}>
             {device.tab === "headset" ? <HeadsetControls state={state} actions={actions} />
               : <MouseControls state={controls} actions={actions} compact={settingsWidth < 530} />}
           </Column>}
       </Column>
     </Layout>
+  </Column>;
+}
+
+function HCControls({item,state,actions}:{item:HCItem;state:PanelState;actions:PanelActions}) {
+  const d=item.data;
+  const options=settings(d);
+  const edit=state.hcEdit?.id===item.id ? state.hcEdit : undefined;
+  const selected=options.find(s=>s.key===edit?.key) ?? options[0];
+  const value=edit?.key===selected?.key ? edit?.value ?? "" : "";
+  const info=[
+    d.mic_muted!=null && (d.mic_muted?"Microfone silenciado":"Microfone ativo"),
+    d.mic_attached!=null && (d.mic_attached?"Haste conectada":"Sem haste"),
+    d.chatmix!=null && "ChatMix "+d.chatmix,
+    d.sidetone?.level!=null && "Retorno "+d.sidetone.level,
+    d.headset_volume?.level!=null && "Volume "+d.headset_volume.level,
+  ].filter(Boolean).join("  ·  ");
+  return <Column gap={12} padding={16}>
+    {info ? <Text size={13}>{info}</Text> : null}
+    {selected ? <Column gap={10}>
+      <select id="hc-feature" value={selected.key} disabled={item.busy} onValueChange={key=>actions.editHC?.(item.id,key,"")}>
+        {options.map(s=><option key={s.key} value={s.key}>{s.label}</option>)}
+      </select>
+      <Text size={13} color={muted}>{selected.hint ?? (selected.choices ? "Escolha uma opção" : "0 – "+selected.max+(selected.option==="--inactive-time"?" minutos (0 desativa)":""))}</Text>
+      <Row gap={12} align="center">
+        {selected.choices ? <select id="hc-choice" style={{flex:1}} value={value} disabled={item.busy} onValueChange={v=>actions.editHC?.(item.id,selected.key,v)}>
+          <option value="">Selecionar</option>
+          {selected.choices.map((label,i)=><option key={i} value={String(i)}>{label}</option>)}
+        </select> : <Input id="hc-value" value={value} maxLength={512} disabled={item.busy} style={{flex:1}} onChange={v=>actions.editHC?.(item.id,selected.key,v)} />}
+        <Button disabled={item.busy || !valid(d,selected,value)} onClick={()=>actions.applyHC?.(item,selected.key,value)}>Aplicar</Button>
+      </Row>
+    </Column> : <Text size={13}>Este modelo oferece apenas leitura de estado.</Text>}
+    {item.message ? <Text size={13}>{item.message}</Text> : null}
   </Column>;
 }
 
@@ -599,6 +660,13 @@ function HeadsetControls({ state, actions }: {
           style={settingsSwitch} />
       </Column>
     </Column>
+    {device.model===hs80.id ? <Row align="center" justify="between" padding={controlInset()} style={rowDivider}>
+      <Text size={15}>Retorno do microfone</Text>
+      <select id="headset-sidetone" value="" style={{width:144}} onValueChange={v=>{if(v)actions.setSidetone?.(Number(v));}}>
+        <option value="">Ajustar</option>
+        {Array.from({length:101},(_,i)=><option key={i} value={String(Math.round(i*1.28))}>{i+"%"}</option>)}
+      </select>
+    </Row> : null}
     {timer ? <Column id="headset-power" gap={8} padding={controlInset()} style={rowDivider}>
       <Row gap={16} align="center" justify="between" style={{ wrap: true }}>
         <label htmlFor="headset-idle-time" style={{ flex: 1, minWidth: 160 }}>
@@ -877,7 +945,7 @@ export function Panel({ state, actions, width = 944, height = 584 }: {
         <View id="workspace-background" style={{ ...backgroundLayer, background: workspaceColor(state.dark) }} />
         <Scroll id="device-scroll" flex={1} style={{ scrollbarColor: "var(--scrollbar)" }}>
           <Column id={selected ? `device-content-${selected.id}` : "device-content"} padding={{ left: gutter, right: gutter, top: 8, bottom: denseControls() ? 8 : gutter }}
-            style={{ ...surfaceMotion, width: "100%", maxWidth: panelMaxWidth, alignSelf: "center" }}>
+            style={{ width: "100%", maxWidth: panelMaxWidth, alignSelf: "center" }}>
             {selected ? <DevicePanel key={selected.id} device={selected} state={state} actions={actions} availableWidth={availableWidth} />
               : <Overview devices={devices} state={state} actions={actions} availableWidth={availableWidth} />}
           </Column>

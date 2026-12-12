@@ -1,3 +1,5 @@
+import { HCBridge } from "./devices/hc-bridge";
+import { CoreAudio } from "./win/audio";
 import { createApp, requestSingleInstance, type AppHandle, type TrayHandle, type TrayMenuItem } from "@tarve/core";
 import { spawn } from "node:child_process";
 import { AppUpdates, hasUpdate } from "./app-updates";
@@ -59,7 +61,7 @@ async function main(): Promise<void> {
   const preferences = store.load();
   const packagedApp = packaged();
   const state: PanelState = {
-    visible: !args.includes("--run"), discovering: !args.includes("--run"), dark: systemDark(),
+    visible: false, discovering: false, dark: systemDark(),
     preferences, startup: false, startupPending: false, startupAvailable: packagedApp, settingsOpen: false,
     settingsView: "tray", trayDevice: "headset", trayDrafts: {},
     headset: { status: "looking" }, mouse: { status: "looking" }, connectedMice: {}, peripherals: [], mouseBusy: false,
@@ -67,9 +69,10 @@ async function main(): Promise<void> {
   };
   let trayDark = systemDark("tray");
   const headsetIcon = () => {
-    if (state.headset.status !== "connected") return appIcon;
+    const external=state.hc?.find(h=>h.battery!==undefined);
+    if (state.headset.status !== "connected" && !external) return appIcon;
     const { style, color, numberSize } = preferences.tray.headset;
-    return headsetTrayImage(state.headset.battery, style, systemTrayIconSize(), trayDark, color, numberSize);
+    return headsetTrayImage(state.headset.battery ?? external?.battery, style, systemTrayIconSize(), trayDark, color, numberSize);
   };
   let discoveryTimer: ReturnType<typeof setTimeout> | undefined;
   const draw = () => {
@@ -82,6 +85,28 @@ async function main(): Promise<void> {
     for (const device of state.peripherals) requestPhoto(device.name, draw);
     app?.update();
   };
+  const outputs = new CoreAudio();
+  const missingOutputs = new Set<string>();
+  let outputTimer: ReturnType<typeof setInterval> | undefined;
+  function scanOutputs(change?: { id: string; muted: boolean }) {
+    if (exit || !state.visible) return;
+    try {
+      const next = outputs.outputs(change);
+      for (const old of state.outputs ?? []) {
+        if (next.some(item => item.id === old.id) || missingOutputs.has(old.id)) missingOutputs.delete(old.id);
+        else {
+          missingOutputs.add(old.id);
+          next.push(old);
+        }
+      }
+      next.sort((a, b) => a.id.localeCompare(b.id));
+      if (JSON.stringify(next) === JSON.stringify(state.outputs ?? [])) return;
+      state.outputs = next;
+      const selected = state.configuringDevice;
+      if (selected?.startsWith("audio-") && !next.some(o => o.id === selected)) state.configuringDevice = undefined;
+      draw();
+    } catch { console.warn("Falha ao consultar as saídas de áudio."); }
+  }
   const updates = new AppUpdates(view => {
     if (!state.updates) return;
     const updateWasAvailable = hasUpdate(state.updates.view);
@@ -133,6 +158,16 @@ async function main(): Promise<void> {
     completePendingNavigation();
     draw();
   });
+  const hc = new HCBridge(items => {
+    if (exit) return;
+    state.hc = items;
+    if (state.configuringDevice?.startsWith("hc-") && !items.some(i => i.id === state.configuringDevice)) state.configuringDevice = undefined;
+    const first = items.find(i => i.battery !== undefined);
+    if (state.headset.status !== "connected") tray?.update({ icon: headsetIcon(),
+      tooltip: first ? batteryTooltip(first.name, first.battery, first.charging) : "Periféricos" });
+    completePendingNavigation();
+    draw();
+  });
   const mouse = new MouseController(() => {
     const current = mouse.state;
     const previousAvailable = Object.keys(state.connectedMice).length > 0;
@@ -161,7 +196,10 @@ async function main(): Promise<void> {
     }
     completePendingNavigation();
     draw();
-  }, entries => devices.scan(entries));
+  }, entries => {
+    hc.scan(entries, state.visible);
+    devices.scan(entries);
+  });
 
   function syncMouseForeground(): void {
     if (exit) return;
@@ -195,6 +233,7 @@ async function main(): Promise<void> {
   function show(next?: Tab): void {
     if (exit) return;
     state.visible = true;
+    scanOutputs();
     state.dark = systemDark();
     if (next) setTab(next);
     else { syncMouseForeground(); draw(); }
@@ -243,6 +282,9 @@ async function main(): Promise<void> {
     return exit ??= (async () => {
       clearTimeout(discoveryTimer);
       if (updateTimer) clearInterval(updateTimer);
+      clearInterval(outputTimer);
+      outputs.close();
+      hc.stop();
       updates.stop();
       await Promise.allSettled([headset.stop(), mouse.stop(), devices.stop()]);
       stopSound();
@@ -271,6 +313,9 @@ async function main(): Promise<void> {
       setTab(next);
       app?.scrollTo("device-scroll", { y: "start" });
     },
+    editHC(id, key, value) { state.hcEdit = { id, key, value }; draw(); },
+    applyHC(item, key, value) { void hc.apply(item, key, value); },
+    muteOutput: (id, muted) => scanOutputs({ id, muted }),
     toggleDeviceControls(device) {
       pendingTab = undefined;
       state.focusedDevice = device;
@@ -340,6 +385,11 @@ async function main(): Promise<void> {
     },
     unmute: () => headset.unmute(),
     setIdleMinutes: minutes => headset.setIdleMinutes(minutes),
+    async setSidetone(level) {
+      const ok=await headset.setSidetone(level).catch(()=>false);
+      state.headsetNotice=ok?undefined:"Não foi possível ajustar o retorno do microfone.";
+      draw();
+    },
     editDpi(value) { if (/^\d{0,5}$/.test(value)) { state.dpi = value; dpiEdited = true; draw(); } },
     selectRate(value) { state.rate = value; rateEdited = true; draw(); },
     applyMouse(kind, value, model) {
@@ -379,7 +429,8 @@ async function main(): Promise<void> {
   try {
     app = createApp(() => <Panel state={state} actions={actions} />, {
       icon: appIcon,
-      headless: !state.visible,
+      headless: true,
+      maxFps: 30,
       lowPower: true,
       renderer: "cpu",
       memoryTrimDelay: false,
@@ -401,18 +452,18 @@ async function main(): Promise<void> {
       menu: trayMenu(),
     });
     await app.ready;
-    if (!state.visible) app.hide();
+    app.hide();
     if (!exit) {
       mouseIcon = createMouseBatteryIcon(preferences.tray.mouse, dark => {
         if (exit || trayDark === dark) return;
         trayDark = dark;
         tray?.update({ icon: headsetIcon() });
       });
-      // Batch the initial headset and mouse responses, but never wait on a sleeping receiver.
-      if (state.discovering) discoveryTimer = setTimeout(() => {
-        state.discovering = false;
-        draw();
-      }, 500);
+      // Let the renderer enter idle once, then use the same path as restoring from tray.
+      if (!args.includes("--run")) discoveryTimer = setTimeout(() => {
+        if (!state.visible) show(categoryFromArgs(args));
+      }, 1400);
+      outputTimer = setInterval(() => scanOutputs(), 5000);
       headset.start();
       syncMouseForeground();
       mouse.start();

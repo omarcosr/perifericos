@@ -5,6 +5,9 @@ import { playSound } from "../win/sound";
 import type { HeadsetModelId } from "./catalog";
 import { HeadsetLink, maximumIdleMinutes } from "./hs80";
 import { headsetBattery } from "./protocol";
+import { hs80 } from "./catalog";
+import { matchingHid } from "../win/hid";
+import { execute, prepare } from "./hc-bridge";
 
 const batteryInterval = 15_000;
 const chargingInterval = 2_000;
@@ -44,10 +47,23 @@ export class HeadsetController {
   private lightDue = 0;
   private windowsDue = 0;
   private captureDue = 0;
+  private misses = 0;
+  private lightRetry = 0;
+  private batteryExpiry = 0;
+  private chargingExpiry = 0;
   private lights?: boolean;
   private unmuteRequested = false;
   private idleTimerChecked = false;
   private requestedIdleMinutes?: number;
+  private sidetone?: { file:string; level:number; complete:(ok:boolean)=>void };
+
+  async setSidetone(level:number):Promise<boolean> {
+    const link=this.link;
+    if(!link || link.model.id!==hs80.id || !Number.isInteger(level) || level<0 || level>128)return false;
+    const file=await prepare();
+    if(!this.running || this.link!==link || this.sidetone)return false;
+    return new Promise(complete=>{this.sidetone={file,level,complete};});
+  }
 
   constructor(private readonly preferences: Preferences, private readonly onChange: () => void) {}
 
@@ -94,6 +110,8 @@ export class HeadsetController {
   }
 
   private async disconnect(restore: boolean): Promise<void> {
+    this.sidetone?.complete(false);
+    this.sidetone=undefined;
     this.unmuteRequested = false;
     this.idleTimerChecked = false;
     this.requestedIdleMinutes = undefined;
@@ -113,7 +131,7 @@ export class HeadsetController {
   }
 
   private async tick(): Promise<void> {
-    let interval = 250;
+    let interval = 350;
     try {
       const now = performance.now();
       if (now >= this.icueDue) {
@@ -141,8 +159,10 @@ export class HeadsetController {
           return;
         }
         this.batteryDue = this.chargingDue = this.modeDue = this.lightDue = this.windowsDue = this.captureDue = 0;
+        this.misses = this.lightRetry = this.batteryExpiry = this.chargingExpiry = 0;
         this.lights = undefined;
       }
+      this.diagnostic = undefined;
       const hadCapture = !!this.capture;
       if (!this.capture && now >= this.captureDue) {
         this.captureDue = now + 3000;
@@ -151,10 +171,15 @@ export class HeadsetController {
         catch (error) { this.diagnostic = String(error); }
       }
       await this.update(this.link, this.capture, now, !hadCapture && !!this.capture);
-      this.diagnostic = undefined;
+      this.misses = 0;
     } catch (error) {
       this.diagnostic = String(error);
-      await this.disconnect(!this.icue);
+      if (this.link && this.state.status === "connected" && ++this.misses < 3) {
+        let present = true;
+        try { present = this.link.receiverPresent(); } catch { /* Retry an inconclusive scan. */ }
+        if (present) return;
+      }
+      await this.disconnect(false);
       this.publish({ status: "disconnected" });
       interval = 2000;
     } finally {
@@ -163,6 +188,18 @@ export class HeadsetController {
   }
 
   private async update(link: HeadsetLink, input: CaptureEndpoint | undefined, now: number, newCapture: boolean): Promise<void> {
+    // Run between native transfers, never concurrently on the same receiver.
+    if (this.sidetone) {
+      const {file,level,complete}=this.sidetone;
+      this.sidetone=undefined;
+      try {
+        if(link.model.id!==hs80.id || !link.receiverPresent() || matchingHid(hs80.match).length!==1) complete(false);
+        else {
+          const r=await execute(file,["-d","1b1c:0a97","--sidetone",String(level)]);
+          complete(!!r.actions?.some(a=>a.capability==="CAP_SIDETONE" && a.status==="success"));
+        }
+      } catch { complete(false); }
+    }
     const old = this.state;
     const raw = await link.get(0xa6);
     if (raw > 1) throw new Error("O estado físico do microfone está fora da faixa.");
@@ -170,34 +207,59 @@ export class HeadsetController {
     const changed = hardwareMuted !== old.hardwareMuted;
     const unmute = this.unmuteRequested && !hardwareMuted;
     this.unmuteRequested = false;
-    if (changed || unmute || newCapture) input?.setMuted(hardwareMuted);
-
-    const lightsOff = this.preferences.lightsOff;
-    let refreshLights = lightsOff !== this.lights || changed;
-    if (lightsOff && now >= this.modeDue) {
-      if (await link.get(3) !== 2) refreshLights = true;
-      this.modeDue = now + 1000;
-    }
-    if (lightsOff && (refreshLights || now >= this.lightDue)) {
-      await link.darken();
-      this.lightDue = performance.now() + 3000;
-    } else if (!lightsOff && lightsOff !== this.lights) {
-      await link.restoreLights();
-    }
-    this.lights = lightsOff;
-
     let windowsMuted = input ? old.windowsMuted : undefined;
-    if (input && (changed || unmute || newCapture || now >= this.windowsDue)) {
-      windowsMuted = input.isMuted();
-      this.windowsDue = now + 1000;
+    try {
+      if (changed || unmute || newCapture) input?.setMuted(hardwareMuted);
+      if (input && (changed || unmute || newCapture || now >= this.windowsDue)) {
+        windowsMuted = input.isMuted();
+        this.windowsDue = now + 1000;
+      }
+    } catch (error) {
+      this.diagnostic = String(error);
+      this.capture = undefined;
+      this.captureDue = now + 1000;
+      try { input?.close(); } catch { /* Endpoint was removed. */ }
+    }
+
+    if (now >= this.lightRetry) {
+      try {
+        const lightsOff = this.preferences.lightsOff;
+        let refreshLights = lightsOff !== this.lights || changed;
+        if (lightsOff && now >= this.modeDue) {
+          if (await link.get(3) !== 2) refreshLights = true;
+          this.modeDue = now + 3000;
+        }
+        if (lightsOff && (refreshLights || now >= this.lightDue)) {
+          await link.darken();
+          this.lightDue = performance.now() + 30000;
+        } else if (!lightsOff && lightsOff !== this.lights) {
+          await link.restoreLights();
+        }
+        this.lights = lightsOff;
+      } catch (error) {
+        this.diagnostic = String(error);
+        this.lights = undefined;
+        this.lightRetry = performance.now() + 3000;
+      }
     }
     let battery = old.battery;
     if (now >= this.batteryDue) {
+      const previous = battery;
       battery = undefined;
       try {
-        for (let i = 0; i < 3 && battery === undefined; i++) battery = headsetBattery(await link.get(0x0f));
+        let candidate: number | undefined;
+        for (let i = 0; i < 3 && battery === undefined; i++) {
+          const reading = headsetBattery(await link.get(0x0f));
+          if (reading === undefined) continue;
+          // A competing GET can return a valid-looking 0/1 microphone flag.
+          const suspicious = previous === undefined ? reading === 0 : Math.abs(reading - previous) > 5;
+          if (!suspicious || candidate === reading) battery = reading;
+          candidate = reading;
+        }
       } catch { /* The mic and LEDs can continue while telemetry is unavailable. */ }
-      this.batteryDue = performance.now() + batteryInterval;
+      this.batteryDue = performance.now() + (battery === undefined ? chargingInterval : batteryInterval);
+      if (battery !== undefined) this.batteryExpiry = now + 2 * batteryInterval;
+      else if (now < this.batteryExpiry) battery = previous;
     }
     let charging = old.charging;
     if (now >= this.chargingDue) {
@@ -206,6 +268,8 @@ export class HeadsetController {
         const status = await link.get(0x10);
         if (status <= 2) charging = status === 1;
       } catch { /* The battery level can still be shown when charge state is unavailable. */ }
+      if (charging !== undefined) this.chargingExpiry = now + 3 * chargingInterval;
+      else if (now < this.chargingExpiry) charging = old.charging;
       this.chargingDue = performance.now() + chargingInterval;
     }
     const idleTimer = !this.idleTimerChecked || this.requestedIdleMinutes !== undefined
