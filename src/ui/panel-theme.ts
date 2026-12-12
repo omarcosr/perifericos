@@ -2,19 +2,19 @@ import { createTheme, darkTheme, lightTheme } from "@tarve/core";
 
 export const panelTheme = {
   dark: createTheme({ colors: {
-    background: "#18191d", card: "#222328", foreground: "#f3f2f6", muted: "#373841", mutedForeground: "#b8b8c5",
-    input: "#2c2d34", border: "#3d3e48", disabled: "#30313a", disabledForeground: "#9e9daf", placeholder: "#aaaabb",
-    scrollbar: "#646473", success: "#8bd5ad", destructiveText: "#ffabaf",
-    primary: "#b3b5ff", primaryForeground: "#1a1b33", primaryHover: "#c7c8ff", primaryActive: "#a0a4fa",
-    secondary: "#383b61", secondaryForeground: "#e3e4ff", secondaryHover: "#464a73", secondaryActive: "#505481",
-    ring: "#c0c2ff", selection: "#4b4d83",
+    background: "#141515", card: "#191a1b", foreground: "#f5f7fa", muted: "#323232", mutedForeground: "#bfc0c0",
+    input: "#171717", border: "#393939", disabled: "#323232", disabledForeground: "#aab2ba", placeholder: "#a4a4a0",
+    scrollbar: "#646461", success: "#bcf48e", destructiveText: "#ffabad",
+    primary: "#f4f4f1", primaryForeground: "#141414", primaryHover: "#ffffff", primaryActive: "#d9d9d5",
+    secondary: "#252a30", secondaryForeground: "#f6f6f4", secondaryHover: "#383838", secondaryActive: "#454545",
+    ring: "#ededeb", selection: "#474745",
   } }, darkTheme),
   light: createTheme({ colors: {
-    background: "#eeedf1", card: "#fbfafc", foreground: "#23232d", muted: "#dfdee7", mutedForeground: "#555566",
-    input: "#e7e6ed", border: "#d3d2dc", disabled: "#e8e7ee", disabledForeground: "#666577", placeholder: "#616073",
-    scrollbar: "#8b899b", success: "#276747", destructiveText: "#992f42",
-    primary: "#464bb0", primaryForeground: "#ffffff", primaryHover: "#393e99", primaryActive: "#2b317c",
-    secondary: "#e1e1fc", secondaryForeground: "#383d92", secondaryHover: "#d5d5f4", secondaryActive: "#c9c9ed",
-    ring: "#4b50b6", selection: "#cbcdf9",
+    background: "#ffffff", card: "#ffffff", foreground: "#20211f", muted: "#ebe9e4", mutedForeground: "#595b58",
+    input: "#f6f8fa", border: "#d9d7d1", disabled: "#e8edf1", disabledForeground: "#606975", placeholder: "#666662",
+    scrollbar: "#777774", success: "#127051", destructiveText: "#9d2c38",
+    primary: "#1a1a1a", primaryForeground: "#ffffff", primaryHover: "#303030", primaryActive: "#000000",
+    secondary: "#e7e7e3", secondaryForeground: "#181818", secondaryHover: "#deded8", secondaryActive: "#d4d4cd",
+    ring: "#222222", selection: "#d7d7d1",
   } }, lightTheme),
 };

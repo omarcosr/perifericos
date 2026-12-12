@@ -50,9 +50,9 @@ export function TraySettings({ device, draft, dark, selectDevice, edit }: {
       <Text size={13} weight={620}>Dispositivo</Text>
       <Row gap={4} padding={3} style={{ radius: 8, background: "var(--muted)" }}>
         {trayDevices.map(({ id, label }) => (
-          <Button key={id} id={`tray-device-${id}`} size="sm" variant={id === device ? "secondary" : "ghost"}
+          <Button key={id} id={`tray-device-${id}`} size="sm" variant={id === device ? "default" : "ghost"}
             control={{ role: "tab", selected: id === device, label }}
-            onClick={() => selectDevice(id)} style={{ width: 84, height: 30, padding: 0, radius: 6 }}>
+            onClick={() => selectDevice(id)} style={{ width: 84, height: 30, padding: 0, radius: 6, cursor: id === device ? "default" : "pointer" }}>
             <Text size={13} weight={id === device ? 650 : 500}>{label}</Text>
           </Button>
         ))}
@@ -64,7 +64,7 @@ export function TraySettings({ device, draft, dark, selectDevice, edit }: {
         return <Button key={id} id={`tray-style-${id}`} variant={selected ? "secondary" : "ghost"}
           control={{ role: "radio", group: "tray-styles", checked: selected, label }}
           onClick={() => edit({ ...draft, style: id })}
-          style={{ flex: 1, minWidth: 0, height: 50, radius: 8, padding: 0 }}>
+          style={{ flex: 1, minWidth: 0, height: 50, radius: 8, padding: 0, cursor: selected ? "default" : "pointer" }}>
           <Column align="center" gap={4}>
             <Image src={trayIconPreview(device, id, dark, draft.color, draft.numberSize)} width={20} height={20} />
             <Text size={12} weight={selected ? 650 : 500}>{label}</Text>
@@ -76,7 +76,8 @@ export function TraySettings({ device, draft, dark, selectDevice, edit }: {
       style={{ borderWidth: { top: 1 }, borderColor: border }}>
       <Column id="tray-color-controls" gap={3}>
         <Row align="center" gap={8}>
-          <Text size={14} weight={640} style={{ flex: 1 }}>Cor</Text>
+          {invalid ? <Text id="tray-color-error" size={12} color="var(--destructive-text)" style={{ flex: 1 }}>HEX inválido</Text>
+            : <Text size={14} weight={640} style={{ flex: 1 }}>Cor</Text>}
           <View style={{ width: 18, height: 18, radius: 5, shrink: 0, background: hexColor(rgb),
             borderWidth: 1, borderColor: border }} />
           <label htmlFor="tray-color-hex"><span style={{ fontSize: 12, color: muted }}>HEX</span></label>
@@ -105,7 +106,6 @@ export function TraySettings({ device, draft, dark, selectDevice, edit }: {
             </Column>
           </Row>
         ))}
-        {invalid ? <Text id="tray-color-error" size={12} color="var(--destructive-text)">Use seis dígitos hexadecimais.</Text> : null}
       </Column>
       <Row id="tray-number-controls" align="center" gap={12} padding={{ top: 8 }}
         style={{ borderWidth: { top: 1 }, borderColor: border }}>

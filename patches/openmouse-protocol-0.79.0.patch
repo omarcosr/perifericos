@@ -1,0 +1,38 @@
+diff --git a/dist/drivers/orbital/host-protocol.js b/dist/drivers/orbital/host-protocol.js
+--- a/dist/drivers/orbital/host-protocol.js
++++ b/dist/drivers/orbital/host-protocol.js
+@@ -875,9 +875,6 @@
+     normalizeDpiStages,
+     normalizeDpi,
+ });
+-if (typeof module !== "undefined" && module.exports) {
+-    module.exports = OrbitalHostProtocol;
+-}
+ if (typeof globalThis !== "undefined") {
+     globalThis.OrbitalHostProtocol = OrbitalHostProtocol;
+ }
+diff --git a/dist/redragon/holtek.js b/dist/redragon/holtek.js
+--- a/dist/redragon/holtek.js
++++ b/dist/redragon/holtek.js
+@@ -217,10 +217,19 @@
+             return pad([...keyPrefix, key[1]]);
+         throw new Error(`Redragon ${model} button action "${action}" is not offered.`);
+     };
++    // Perifericos: index the model's fixed actions once, keeping the first
++    // name for duplicate byte sequences, including zero-padded replies.
++    let names;
+     const decode = (value) => {
+         const bytes = Array.from(value).slice(0, REDRAGON_BUTTON_LENGTH);
+-        const same = (encoded) => encoded.every((byte, index) => byte === (bytes[index] ?? 0));
+-        const named = options.find((option) => same(encode(option)));
++        if (!names) {
++            names = new Map();
++            for (const option of options) {
++                const code = encode(option).join(",");
++                if (!names.has(code)) names.set(code, option);
++            }
++        }
++        const named = names.get(pad(bytes).join(","));
+         if (named)
+             return named;
+         if (bytes[0] === REDRAGON_KEY_ACTION && (bytes[3] ?? 0) === 0) {

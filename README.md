@@ -1,14 +1,14 @@
 # Periféricos
 
-Controle o microfone e os LEDs do seu headset, ajuste o DPI e a taxa de polling do mouse e acompanhe a bateria dos dois perto do relógio do Windows.
+Veja seus headsets, mouses e teclados conectados em um só painel do Windows. Ajuste o microfone, a sensibilidade do mouse e a iluminação do teclado conforme os recursos de cada aparelho.
 
 [Baixar para Windows x64](https://github.com/omarcosr/perifericos/releases/latest) · [Dispositivos compatíveis](#dispositivos-compatíveis) · [Desenvolvimento](#desenvolvimento)
 
-![Visão geral do Periféricos com o Corsair HS80 MAX e o Razer Viper V3 Pro](docs/media/overview.webp)
+![Visão geral com os cartões do Corsair HS80 MAX, Razer Viper V3 Pro e MCHOSE K7 Ultra](docs/media/overview.webp)
 
 | Headset · tema escuro | Mouse · tema claro |
 | --- | --- |
-| ![Corsair HS80 MAX com os controles do microfone e dos LEDs](docs/media/headset.webp) | ![MCHOSE K7 Ultra carregando, com controles de DPI e polling](docs/media/mouse.webp) |
+| ![Corsair HS80 v2 MAX com controles de LED, sons do microfone e desligamento automático](docs/media/headset.webp) | ![MCHOSE K7 Ultra carregando, com controles de DPI e polling](docs/media/mouse.webp) |
 
 ## Começar
 
@@ -29,13 +29,27 @@ Para manter o controle em segundo plano ao entrar na conta, abra **Configuraçõ
 | Dispositivo | Conexão | Controles |
 | --- | --- | --- |
 | **Corsair HS80 MAX** | Receptor USB de 2,4 GHz | Bateria, estado de carga, LEDs dos logotipos e da ponta do microfone, mudo pela haste e sons ao ativar e silenciar. |
-| **Corsair HS80 v2 MAX** | Receptor USB de 2,4 GHz | Bateria, estado de carga, controle dos LEDs, mudo pela haste e sons ao ativar e silenciar. |
+| **Corsair HS80 v2 MAX** | Receptor USB de 2,4 GHz | Bateria, estado de carga, controle dos LEDs, mudo pela haste, sons ao ativar e silenciar e desligamento por inatividade quando disponível. |
 | **Razer Viper V3 Pro** | Cabo USB ou receptor de 2,4 GHz | Conexão, bateria, estado de carga, DPI e taxa de polling. |
 | **MCHOSE K7 Ultra original** | Cabo USB ou receptor de 2,4 GHz | Conexão, bateria, estado de carga, DPI e taxa de polling. |
+| **Mouses do OpenMouse** (experimental) | Interfaces HID no Windows | Bateria, DPI, etapa de DPI, polling e filtros do sensor conforme o driver. |
+| **Teclados do OpenMouse** (experimental) | Interfaces HID no Windows | Bateria, brilho, efeito de luz, perfil, polling e informações de firmware ou VIA conforme o driver. |
 
 **Headset.** Feche o iCUE para liberar o controle do headset. O app acompanha um headset por vez. Se estiver migrando do controlador antigo em C/CUI, encerre-o pela bandeja e desative a inicialização dele antes de ativar a do Periféricos.
 
-**Mouse.** Se os dois modelos estiverem conectados, use o seletor **Dispositivo**. Ajuste a sensibilidade pelo slider ou pelo campo numérico e confirme em **Aplicar DPI**. Para mudar o polling, escolha a frequência e clique em **Aplicar taxa**. O painel relê os valores do mouse após cada ajuste.
+**Mouse.** Escolha o modelo na barra lateral ou na visão geral. Na janela compacta, o menu superior permite alternar entre vários mouses. Ajuste a sensibilidade pelo slider ou pelo campo numérico e confirme em **Aplicar DPI**. Para mudar o polling, escolha a frequência e clique em **Aplicar taxa**. O painel relê os valores do mouse após cada ajuste.
+
+### Fotos dos aparelhos
+
+Os dois HS80, o Viper V3 Pro e o K7 Ultra usam fotos locais. Para os modelos adicionais, o app busca a foto pela internet ao abrir o painel, usando nomes de arquivo do [catálogo do OpenMouse](https://github.com/OpenMouse-Project/Desktop/blob/main/gpui/js/native-hid/device-images.ts). A consulta envia o nome da imagem ao servidor do OpenMouse ou ao GitHub. Sem correspondência ou conexão, o painel usa os dados do próprio aparelho.
+
+### Integração com o OpenMouse
+
+A versão 0.8.0 inclui os dois catálogos de drivers usados pelo [OpenMouse Desktop](https://github.com/OpenMouse-Project/Desktop/blob/main/package.json). São 123 entradas de [mouse-protocol](https://github.com/OpenMouse-Project/mouse-protocol) e 17 de [keyboard-protocol](https://github.com/OpenMouse-Project/keyboard-protocol). Um driver pode atender vários modelos. A contagem indica o tamanho dos catálogos. A compatibilidade física depende da versão do firmware, das interfaces HID acessíveis no Windows e dos recursos de cada driver.
+
+O Periféricos prioriza os controles próprios do Viper V3 Pro e do K7 Ultra original. Nos outros modelos, o painel mostra **Ver detalhes** quando só há informações de leitura. O app confere o dispositivo e o valor antes de aplicar uma alteração e relê o estado depois. A edição de macros e o remapeamento de teclas ficam fora desta integração.
+
+A leitura pelo novo adaptador foi verificada em um Viper V3 Pro físico. Os testes automatizados exercitam os drivers reais do SteelSeries Rival 100 e do VIA com respostas HID simuladas. As capturas acima usam dados de teste.
 
 ## Atualizações
 
@@ -70,7 +84,9 @@ bun run build
 O teste visual usa dados simulados e salva uma imagem do painel e as coordenadas dos controles.
 
 ```powershell
+bun tests/panel.visual.tsx home-extra dark normal
 bun tests/panel.visual.tsx headset dark normal
+bun tests/panel.visual.tsx keyboard dark normal
 bun tests/panel.visual.tsx updates light compact
 ```
 
@@ -79,16 +95,22 @@ O modo `bun run dev:node` usa Node.js 26.10 ou posterior com FFI experimental.
 | Argumento | Efeito |
 | --- | --- |
 | `--run` | Inicia na bandeja. |
-| `--mouse` | Abre o painel na aba Mouse. |
+| `--headset` | Abre os controles do headset conectado. |
+| `--mouse` | Abre os controles do mouse selecionado. |
+| `--keyboard` | Abre o teclado quando reconhecido. |
 | `--updates` | Abre o popup de atualizações. |
 | `--hide` | Oculta a janela da instância em execução. |
 | `--stop` | Encerra o app. |
 
 As preferências ficam em `%LOCALAPPDATA%\PerifericosTarve\preferencias.ini`. Antes da primeira execução, `PERIFERICOS_IMPORT_INI` pode apontar para o `hs80.ini` do controlador em C/CUI e importar os ajustes de LEDs e sons.
 
-O [catálogo HID](src/devices/catalog.ts) concentra os modelos e as interfaces reconhecidas. O K7 Ultra original usa `3837:1001` no receptor e `3837:4150` no cabo. A leitura foi testada nos dois modos com firmware 5.28.5.0. [Referência do protocolo do K7 Ultra](https://github.com/aipno/mchose-linux/blob/main/docs/PROTOCOL.md)
+O [catálogo HID nativo](src/devices/catalog.ts) concentra os modelos com controle próprio. Para os demais, o [controlador](src/devices/peripheral-controller.ts) reúne as interfaces do mesmo aparelho, o [adaptador WebHID](src/win/webhid.ts) transporta os relatórios pelo Windows e a [integração OpenMouse](src/devices/openmouse.ts) seleciona o driver e os ajustes. O K7 Ultra original usa `3837:1001` no receptor e `3837:4150` no cabo. A leitura foi testada nos dois modos com firmware 5.28.5.0. [Referência do protocolo do K7 Ultra](https://github.com/aipno/mchose-linux/blob/main/docs/PROTOCOL.md)
 
 </details>
+
+## Drivers de terceiros
+
+Os pacotes `@openmouse/protocol` 0.79.0 e `@openmouse/keyboard-protocol` 1.20.2 usam a [AGPL-3.0-or-later](docs/OpenMouse-AGPL-3.0.txt). Os créditos e a licença também ficam em **Configurações → Sobre**. O Bun aplica o [patch local](patches/openmouse-protocol-0.79.0.patch) para compatibilidade do módulo Orbital com o runtime e para acelerar a consulta de botões Holtek. Antes de distribuir a compilação, revise a licença e a disponibilização do código-fonte correspondente, incluindo essas alterações.
 
 ## Publicação
 

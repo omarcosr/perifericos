@@ -75,7 +75,16 @@ export async function queryK7(entries: HidInterface[], setting?: MouseSetting, b
   }
   const mouse = new FeatureHid(entry, 0xc0000000); // GENERIC_READ | GENERIC_WRITE on the vendor collection.
   try {
-    const identity = await read(mouse, MCHOSE_SHORT, MCHOSE_IDENTITY, payload => k7Identity(payload, wireless), batteryOnly ? 2 : 3);
+    // PID 1001 is shared. Defer a positively identified non-K7 to the
+    // registry instead of running two protocols on the same collection.
+    let other = false;
+    const identity = await read(mouse, MCHOSE_SHORT, MCHOSE_IDENTITY, payload => {
+      const data = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+      if (wireless && payload.length >= 11 && data.getUint16(0, true) === mchoseK7.match.vendor &&
+          data.getUint16(2, true) !== mchoseK7.body && data.getUint16(2, true) > 0 && data.getUint16(2, true) !== 0xffff) other = true;
+      return k7Identity(payload, wireless);
+    }, batteryOnly ? 2 : 3);
+    if (!identity && other) return { status: "unavailable", sharedReceiver: entry.path };
     if (!identity?.connected) return { status: wireless ? "waiting" : "unavailable", wireless };
     const state = { status: "connected", path: entry.path, wireless, battery: identity.battery, charging: identity.charging } as const;
     if (batteryOnly) return state;

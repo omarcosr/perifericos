@@ -1,6 +1,6 @@
 {
   "name": "perifericos",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,13 +11,25 @@
     "check": "tsc --noEmit",
     "test": "bun test tests"
   },
-  "dependencies": { "@tarve/core": "0.15.2" },
-  "devDependencies": { "@types/bun": "^1.4.5", "@types/node": "^26.6.12", "resedit": "3.1.1", "typescript": "^7.0.2" },
+  "dependencies": {
+    "@openmouse/keyboard-protocol": "1.20.2",
+    "@openmouse/protocol": "0.79.0",
+    "@tarve/core": "0.15.2"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "@types/node": "^26.6.12",
+    "resedit": "3.1.1",
+    "typescript": "^7.0.2"
+  },
+  "patchedDependencies": {
+    "@openmouse/protocol@0.79.0": "patches/openmouse-protocol-0.79.0.patch"
+  },
   "tarve": {
     "name": "Periféricos",
     "icon": "src/ui/assets/app-icon.png",
     "appId": "Perifericos.Tarve",
-    "description": "Controle de mouses e headsets",
+    "description": "Controle de mouses, teclados e headsets",
     "installer": {
       "directory": "Perifericos",
       "shortcutName": "Periféricos",
@@ -26,7 +38,10 @@
         "startup": {
           "default": false,
           "command": ["--enable-startup"],
-          "label": { "en": "Start Periféricos in the tray when you sign in", "pt-BR": "Iniciar o Periféricos na bandeja ao entrar no Windows" }
+          "label": {
+            "en": "Start Periféricos in the tray when you sign in",
+            "pt-BR": "Iniciar o Periféricos na bandeja ao entrar no Windows"
+          }
         }
       },
       "hooks": {

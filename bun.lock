@@ -5,6 +5,8 @@
     "": {
       "name": "perifericos",
       "dependencies": {
+        "@openmouse/keyboard-protocol": "1.20.2",
+        "@openmouse/protocol": "0.79.0",
         "@tarve/core": "0.15.2",
       },
       "devDependencies": {
@@ -14,6 +16,9 @@
         "typescript": "^7.0.2",
       },
     },
+  },
+  "patchedDependencies": {
+    "@openmouse/protocol@0.79.0": "patches/openmouse-protocol-0.79.0.patch",
   },
   "packages": {
     "@esbuild/aix-ppc64": ["@esbuild/aix-ppc64@0.25.0", "", { "os": "aix", "cpu": "ppc64" }, "sha512-O7vun9Sf8DFjH2UtqK8Ku3LkquL9SZL8OLY1T5NZkA34+wG3OQF7cl4Ql8vdNzM6fzBbYfLaiRLIOZ+2FOCgBQ=="],
@@ -65,6 +70,10 @@
     "@esbuild/win32-ia32": ["@esbuild/win32-ia32@0.25.0", "", { "os": "win32", "cpu": "ia32" }, "sha512-eSNxISBu8XweVEWG31/JzjkIGbGIJN/TrRoiSVZwZ6pkC6VX4Im/WV2cz559/TXLcYbcrDN8JtKgd9DJVIo8GA=="],
 
     "@esbuild/win32-x64": ["@esbuild/win32-x64@0.25.0", "", { "os": "win32", "cpu": "x64" }, "sha512-ZENoHJBxA20C2zFzh6AI4fT6RraMzjYw4xKWemRTRmRVtN9c5DcH9r/f2ihEkMjOW5eGgrwCslG/+Y/3bL+DHQ=="],
+
+    "@openmouse/keyboard-protocol": ["@openmouse/keyboard-protocol@1.20.2", "", {}, "sha512-6UTJy87Qg2la3jMg0JgCKdflDc3GmkJR+A/IsnA4UpA3PROHYhkmBEjUnXXZ//2RV6P0SfFxWPXQKiC2ACQXKA=="],
+
+    "@openmouse/protocol": ["@openmouse/protocol@0.79.0", "", {}, "sha512-9LhuB3g4VA4nltH7YBwbJPQO0F9OCs4XYo4e2lFgPq9aDaBh1y0F5z3yU4V3mfDVWWebpteJxkaT5CpgisAOhQ=="],
 
     "@tarve/core": ["@tarve/core@0.15.2", "", { "dependencies": { "esbuild": "0.25.0", "resedit": "3.1.0" }, "os": [ "linux", "win32", ], "cpu": "x64", "bin": { "tarve": "dist/npm/cli.js" } }, "sha512-0u5c9fPCKtqYHz1BdZ9mU9+4PwgrxPPnXld21GXz9NwNdS6fBCYF9W0rqGe1ze/bOq6c9ThELrSKdK8gGrnFxA=="],
 

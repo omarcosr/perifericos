@@ -5,6 +5,7 @@ export interface MouseState {
   status: MouseStatus;
   model?: MouseModelId;
   path?: string;
+  sharedReceiver?: string;
   wireless?: boolean;
   battery?: number;
   charging?: boolean;

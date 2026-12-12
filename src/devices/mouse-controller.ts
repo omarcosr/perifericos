@@ -29,7 +29,10 @@ export class MouseController {
   private nextRead = 0;
   private quickUntil = 0;
 
-  constructor(private readonly onChange: () => void) {}
+  private containers = new Map<string, string>();
+  private otherReceivers = new Set<string>();
+
+  constructor(private readonly onChange: () => void, private readonly inventory?: (entries: HidInterface[]) => void) {}
 
   start(): void {
     if (this.running) return;
@@ -101,10 +104,18 @@ export class MouseController {
 
   private scan(): Target | undefined {
     try {
-      const entries = hidInterfaces();
+      const entries = hidInterfaces(this.inventory ? this.containers : undefined);
+      for (const path of this.containers.keys()) if (!entries.some(e => e.path === path)) this.containers.delete(path);
+      for (const path of this.otherReceivers) if (!entries.some(e => e.path === path)) this.otherReceivers.delete(path);
+      const available = entries.filter(entry => !this.otherReceivers.has(entry.path));
+      if (this.inventory) {
+        const extra = entries.filter(entry => this.otherReceivers.has(entry.path) || !drivers.some(({ model: { match } }) =>
+          entry.vendor === match.vendor && match.products.some(p => p === entry.product)));
+        try { this.inventory(extra); } catch { console.warn("Falha ao verificar os periféricos adicionais."); }
+      }
       const targets = drivers.map(driver => {
         const { vendor, products } = driver.model.match;
-        return { driver, entries: entries.filter(entry =>
+        return { driver, entries: available.filter(entry =>
           entry.vendor === vendor && products.some(product => product === entry.product)) };
       }).filter(target => target.entries.length);
       let rosterChanged = false;
@@ -172,6 +183,7 @@ export class MouseController {
     const update = (state: MouseState) => {
       const current = this.targets.find(candidate => candidate.driver === target.driver);
       if (!this.running || !current || fingerprint(current.entries) !== path) return;
+      if (state.sharedReceiver) this.otherReceivers.add(state.sharedReceiver);
       if (this.remember(model, { ...state, model })) this.onChange();
     };
     this.pending = target.driver.query(target.entries, undefined, true)
@@ -188,6 +200,7 @@ export class MouseController {
     const model = target.driver.model.id;
     this.pending = target.driver.query(target.entries, setting, batteryOnly).then(result => {
       if (generation !== this.generation) return;
+      if (result.sharedReceiver) this.otherReceivers.add(result.sharedReceiver);
       const state = { ...result, model };
       if (this.state.status === "connected" && state.status === "waiting") this.quickUntil = performance.now() + 5000;
       this.publish(batteryOnly && state.status === "connected" && state.path === this.state.path
