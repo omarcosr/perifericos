@@ -4,6 +4,7 @@ import { queryK7 } from "./mchose";
 import type { MouseSetting, MouseState } from "./mouse-state";
 import { queryViper } from "./viper";
 
+const disconnectGraceMs = 4000;
 const drivers = [
   { model: viper, query: queryViper },
   { model: mchoseK7, query: queryK7 },
@@ -27,7 +28,8 @@ export class MouseController {
   private selected?: MouseModelId;
   private generation = 0;
   private scanFailed = false;
-  private readonly retrying = new Set<MouseModelId>();
+  private readonly retrying = new Map<MouseModelId, number>();
+  private readonly missingSince = new Map<MouseModelId, number>();
   private nextRead = 0;
   private quickUntil = 0;
 
@@ -69,7 +71,8 @@ export class MouseController {
   }
 
   async apply(kind: MouseSetting["kind"], value: number): Promise<void> {
-    if (!this.foreground || !this.running || this.busy || this.state.status !== "connected") return;
+    if (!this.foreground || !this.running || this.busy || this.state.status !== "connected" ||
+        (this.state.model && this.retrying.has(this.state.model))) return;
     const previous = this.state;
     const generation = this.generation;
     this.busy = true;
@@ -79,7 +82,7 @@ export class MouseController {
     if (!this.running) return;
     const target = this.scan();
     const current = this.state;
-    if (target && generation === this.generation && current.status === "connected" && current.path === previous.path &&
+    if (target && generation === this.generation && current.status === "connected" && !this.retrying.has(target.driver.model.id) && current.path === previous.path &&
         current.profile === previous.profile && (kind === "polling" || current.dpiStage === previous.dpiStage)) {
       this.read(target, { kind, value, previous });
     } else {
@@ -107,6 +110,7 @@ export class MouseController {
   private scan(): Target | undefined {
     try {
       const entries = hidInterfaces(this.inventory ? this.containers : undefined);
+      const recoveredScan = this.scanFailed;
       this.scanFailed = false;
       for (const path of this.containers.keys()) if (!entries.some(e => e.path === path)) this.containers.delete(path);
       for (const path of this.otherReceivers) if (!entries.some(e => e.path === path)) this.otherReceivers.delete(path);
@@ -126,7 +130,26 @@ export class MouseController {
         const id = driver.model.id;
         const previous = this.targets.find(target => target.driver === driver);
         const current = targets.find(target => target.driver === driver);
-        if (fingerprint(previous?.entries ?? []) === fingerprint(current?.entries ?? [])) continue;
+        const unchanged = fingerprint(previous?.entries ?? []) === fingerprint(current?.entries ?? []);
+        const connectedPath = this.connected[id]?.path?.toLowerCase();
+        if (unchanged || (connectedPath && current?.entries.some(entry => entry.path.toLowerCase() === connectedPath))) {
+          if (this.missingSince.delete(id)) {
+            this.otherDue.delete(id);
+            if (this.selected === id) this.nextRead = 0;
+          }
+          continue;
+        }
+        if (previous && this.connected[id]) {
+          const now = performance.now();
+          const since = this.missingSince.get(id) ?? now;
+          if (now - since < disconnectGraceMs) {
+            this.missingSince.set(id, since);
+            if (current) targets.splice(targets.indexOf(current), 1, previous);
+            else targets.push(previous);
+            continue;
+          }
+        }
+        this.missingSince.delete(id);
         this.retrying.delete(id);
         this.otherDue.delete(id);
         if (this.connected[id]) {
@@ -150,19 +173,11 @@ export class MouseController {
         this.publish({ status: "disconnected" });
       }
       if (rosterChanged) this.onChange();
-      return target;
+      if (recoveredScan) this.nextRead = 0;
+      return model && this.missingSince.has(model) ? undefined : target;
     } catch {
-      if (!this.scanFailed) {
-        this.scanFailed = true;
-        return undefined;
-      }
-      this.retrying.clear();
-      this.presence = "";
-      this.targets = [];
-      this.otherDue.clear();
-      for (const { model } of drivers) delete this.connected[model.id];
-      this.generation++;
-      this.publish({ status: "unavailable" });
+      this.scanFailed = true;
+      if (this.state.status === "looking") this.publish({ status: "unavailable" });
       return undefined;
     }
   }
@@ -173,7 +188,7 @@ export class MouseController {
       const now = performance.now();
       if (now >= this.nextRead) this.read(target);
       else {
-        const other = this.targets.find(candidate => candidate !== target && now >= (this.otherDue.get(candidate.driver.model.id) ?? 0));
+        const other = this.targets.find(candidate => candidate !== target && !this.missingSince.has(candidate.driver.model.id) && now >= (this.otherDue.get(candidate.driver.model.id) ?? 0));
         if (other) this.readOther(other);
       }
     }
@@ -182,14 +197,17 @@ export class MouseController {
 
   private schedule(): void {
     clearTimeout(this.timer);
-    if (this.running) this.timer = setTimeout(() => this.tick(), this.visible ? 850 : 5000);
+    if (this.running) this.timer = setTimeout(() => this.tick(), this.visible || this.retrying.size || this.missingSince.size ? 850 : 5000);
   }
 
   private retry(model: MouseModelId, state: MouseState): boolean {
-    if (this.connected[model] && !state.sharedReceiver && (state.status === "waiting" || state.status === "unavailable")
-        && !this.retrying.has(model)) {
-      this.retrying.add(model);
-      return true;
+    if (this.connected[model] && !state.sharedReceiver && (state.status === "waiting" || state.status === "unavailable" || state.status === "disconnected")) {
+      const now = performance.now();
+      const since = this.retrying.get(model) ?? now;
+      if (now - since < disconnectGraceMs) {
+        this.retrying.set(model, since);
+        return true;
+      }
     }
     this.retrying.delete(model);
     return false;
@@ -201,7 +219,7 @@ export class MouseController {
     this.otherDue.set(model, performance.now() + (this.visible ? 4500 : 15000));
     const update = (state: MouseState) => {
       const current = this.targets.find(candidate => candidate.driver === target.driver);
-      if (!this.running || !current || fingerprint(current.entries) !== path) return;
+      if (!this.running || !current || this.missingSince.has(model) || fingerprint(current.entries) !== path) return;
       if (state.sharedReceiver) this.otherReceivers.add(state.sharedReceiver);
       if (this.retry(model, state)) {
         this.otherDue.set(model, 0);
@@ -222,12 +240,13 @@ export class MouseController {
     const batteryOnly = !this.foreground && !setting;
     const model = target.driver.model.id;
     this.pending = target.driver.query(target.entries, setting, batteryOnly).then(result => {
-      if (generation !== this.generation) return;
+      if (!this.running || generation !== this.generation || this.missingSince.has(model)) return;
       if (result.sharedReceiver) this.otherReceivers.add(result.sharedReceiver);
       const state = { ...result, model };
-      if (!setting && this.retry(model, state)) return;
+      const retry = this.retry(model, state);
+      if (!setting && retry) return;
       if (this.state.status === "connected" && state.status === "waiting") this.quickUntil = performance.now() + 5000;
-      this.publish(batteryOnly && state.status === "connected" && state.path === this.state.path
+      if (!retry) this.publish(batteryOnly && state.status === "connected" && state.path === this.state.path
         ? { ...this.state, ...state } : state);
       if (setting) {
         const sameProfile = state.profile === setting.previous.profile;
@@ -238,7 +257,7 @@ export class MouseController {
           : { text: "O mouse não confirmou o ajuste. Aguarde a próxima leitura e tente de novo.", error: true };
       }
     }).catch(error => {
-      if (generation !== this.generation) return;
+      if (!this.running || generation !== this.generation || this.missingSince.has(model)) return;
       if (setting) this.notice = { text: error instanceof Error ? error.message : "Não foi possível aplicar o ajuste.", error: true };
       else if (!this.retry(model, { status: "unavailable" })) this.publish({ status: "unavailable", model });
     }).finally(() => {

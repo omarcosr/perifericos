@@ -95,7 +95,17 @@ const panelHeightPx = () => viewport().height || 584;
 const denseControls = () => panelHeightPx() < 580 || (viewport().width || 944) < 680;
 const panelMaxWidth = 1280;
 const card: Style = { background: "var(--card)", borderWidth: 1, borderColor: border, radius: 12 };
-const fixedButton: Style = { shrink: 0, radius: 5 };
+const pageEntrance: Style = {
+  motionSafe: { animation: {
+    from: { opacity: 0.35, transform: "translateY(5px)" },
+    to: { opacity: 1, transform: "translateY(0px)" },
+    duration: 210, easing: "easeOut",
+  } },
+};
+const buttonMotion: Style["motionSafe"] = {
+  transition: { background: { duration: 140 }, borderColor: { duration: 140 } },
+};
+const fixedButton: Style = { shrink: 0, radius: 9, motionSafe: buttonMotion };
 const toolbarButton: Style = { ...fixedButton, width: 112, height: 32, radius: 8, padding: { left: 8, right: 8 } };
 const applyButton: Style = { ...fixedButton, width: 112, height: 40, radius: 8 };
 const backgroundLayer: Style = {
@@ -152,7 +162,7 @@ function Battery({ level, charging, dark, deviceId, compact }: {
     </Row>
     {level !== undefined ? <Progress id={`battery-track${suffix}`} label={charging ? "Nível de carga" : "Bateria"} value={level} style={{
       height: 3, radius: 1, background: dark ? "#47484a" : "#d3d2ce", foreground: low ? warning : dark ? charging ? highlight : "var(--foreground)" : charging ? "#35681c" : "#161815",
-    }} /> : null}
+    }} /> : <View style={{ height: 3, radius: 1, background: dark ? "#47484a" : "#d3d2ce" }} />}
     {low && !deviceId ? <Text id="battery-low" size={12} color={warning}>Carga baixa</Text> : null}
   </Column>;
 }
@@ -273,7 +283,7 @@ function DeviceNav({ devices, state, actions, compact }: {
   devices: GalleryDevice[]; state: PanelState; actions: PanelActions; compact: boolean;
 }) {
   const home = activeTab(state) === "home";
-  const selectedBackground = state.dark ? "#292d29" : "#e0e2db";
+  const selectedBackground = state.dark ? "#2c3b32" : "#dcece0";
   const named = !compact && devices.length <= 3;
   const row = (device?: GalleryDevice) => {
     const selected = device ? device.id === state.configuringDevice : home;
@@ -284,15 +294,15 @@ function DeviceNav({ devices, state, actions, compact }: {
     return <Button key={device?.id ?? "home"} id={id} variant="ghost" size="sm"
       control={{ role: "tab", selected, label }}
       onClick={() => { if (!selected) device ? actions.toggleDeviceControls(device.id) : actions.tab("home"); }}
-      style={{ ...fixedButton, width: named && device ? 118 : 36, height: 32, radius: 9,
+      style={{ ...fixedButton, width: named && device ? 118 : 36, height: 32, radius: 10,
         cursor: selected ? "default" : "pointer", padding: 0, borderWidth: 0,
         background: selected ? selectedBackground : `${selectedBackground}00`,
-        motionSafe: { transition: { background: { duration: 160, easing: "easeOut" } } },
+        motionSafe: buttonMotion,
         hover: { background: selected ? selectedBackground : "var(--secondary)" },
-        active: { background: selectedBackground } }}>
+        active: { background: state.dark ? "#395142" : "#cce2d1" } }}>
       <Row align="center" justify="center" gap={6} style={{ minWidth: 0, width: "100%" }}>
         <Icon iconNode={glyphs[tab]} size={named && device ? 15 : 18} color={selected ? highlight : muted} />
-        {named && device ? <Text size={12} weight={560} color={selected ? highlight : muted}
+        {named && device ? <Text size={12} weight={selected ? 680 : 560} color={selected ? highlight : muted}
           style={{ ...ellipsis, maxWidth: 90 }}>{device.model}</Text> : null}
       </Row>
     </Button>;
@@ -363,8 +373,9 @@ function OverviewItem({ device, state, actions, width, horizontal, artHeight, ro
       onClick={() => actions.toggleDeviceControls(device.id)}
       control={{ role: "button", expanded: false, label: `Configurar ${device.label}` }}
       style={{ ...fixedButton, width: "100%", height: 38, padding: 0, radius: 10,
-        background: state.dark ? "#363739" : "#e4e3df",
-        hover: { background: state.dark ? "#454649" : "#dad9d5" } }}>
+        background: state.dark ? "#2d3a32" : "#e3efe5",
+        hover: { background: state.dark ? "#374a3d" : "#d4e8d8" },
+        active: { background: state.dark ? "#405647" : "#c5dfcb" } }}>
       <Row gap={8} align="center" justify="center">
         <Text size={14} weight={590}>{device.peripheral && !device.peripheral.controls.length ? "Ver detalhes" : "Configurar"}</Text>
         <Icon name="chevron-right" size={15} />
@@ -530,8 +541,8 @@ function DevicePanel({ device, state, actions, availableWidth }: {
         <Icon name="chevron-left" size={18} />
       </Button>
       <Column id="gallery-title" flex={1} style={{ minWidth: 0 }}>
-        <Text id="preview-name" size={compact ? 21 : 29} weight={570}
-          style={{ ...ellipsis, letterSpacing: -0.6, lineHeight: 1.18 }}>{device.label}</Text>
+        <Text id="preview-name" size={compact ? 21 : 29} weight={660}
+          style={{ ...ellipsis, letterSpacing: -0.65, lineHeight: 1.2 }}>{device.label}</Text>
       </Column>
       {!compact ? <Row align="center" gap={8}>
         <View style={dot}/><Text size={13} color={muted}>{device.status}</Text>
@@ -557,7 +568,7 @@ function DevicePanel({ device, state, actions, availableWidth }: {
       <Column id="inline-device-controls" flex={compact ? undefined : 1}
         style={{ ...card, background: state.dark ? "#262829" : "#fff", borderWidth: 0, minWidth: 0, minHeight: compact ? undefined : panelHeight, width: compact ? "100%" : undefined, overflow: "hidden" }}>
         <Row id="controls-heading" align="center" gap={8} padding={{ left: 16, right: 16, top: 6, bottom: 6 }}
-          style={{ minHeight: tight ? 36 : 56, background: state.dark ? "#ffffff04" : "#15192204" }}>
+          style={{ minHeight: tight ? 36 : 56, background: state.dark ? "#ffffff06" : "#f5f7f5" }}>
           <Icon iconNode={glyphs[device.tab]} size={18} color={feedback?.error ? "var(--destructive-text)" : highlight} />
           {feedback ? <Text id="device-result" size={13} color={feedback.error ? "var(--destructive-text)" : muted}
             style={{ flex: 1, minWidth: 0, lineHeight: 1.4 }}>{feedback.text}</Text>
@@ -668,17 +679,22 @@ function HeadsetControls({ state, actions }: {
       </select>
     </Row> : null}
     {timer ? <Column id="headset-power" gap={8} padding={controlInset()} style={rowDivider}>
-      <Row gap={16} align="center" justify="between" style={{ wrap: true }}>
+      <Row gap={16} align="center" justify="between" style={{ minHeight: 38, wrap: true }}>
         <label htmlFor="headset-idle-time" style={{ flex: 1, minWidth: 160 }}>
           <span style={{ fontSize: 15, fontWeight: 620 }}>{timer.pending ? "Salvando no headset…" : "Desligar por inatividade"}</span>
         </label>
         <select id="headset-idle-time" value={String(timer.minutes)} disabled={timer.pending}
-          onValueChange={value => actions.setIdleMinutes(Number(value))} style={{ width: 144, shrink: 0 }}>
+          onValueChange={value => actions.setIdleMinutes(Number(value))} style={{ width: 144, shrink: 0, height: 38 }}>
           {[...new Set([0, 5, 10, 15, 30, 60, 90, timer.minutes])].sort((a, b) => a - b).map(minutes =>
             <option key={minutes} value={String(minutes)}>{minutes ? `${minutes} min` : "Desativado"}</option>)}
         </select>
       </Row>
-    </Column> : null}
+    </Column> : <Column justify="center" padding={controlInset()} style={rowDivider}>
+      <Row align="center" gap={16} style={{ height: 38 }}>
+        <Text size={15} weight={620} style={{ flex: 1, minWidth: 0 }}>Desligar por inatividade</Text>
+        <Text size={13} color={muted} style={{ width: 144, shrink: 0 }}>Sem leitura</Text>
+      </Row>
+    </Column>}
     <Column id="microphone-sounds" gap={denseControls() ? 4 : 8} padding={controlInset()} style={rowDivider}>
       <Text size={16} weight={640}>Sons do microfone</Text>
       <SoundChoice id="sound-active" label="Ao ativar" value={preferences.onUnmute}
@@ -827,7 +843,7 @@ function SettingsDialog({ state, actions }: { state: PanelState; actions: PanelA
     </Row>
     <Scroll id="app-settings-body" key={state.settingsView} flex={1}
       style={{ minHeight: 0, scrollbarColor: "var(--scrollbar)" }}>
-      <Column gap={8} padding={{ right: compact ? 12 : 8 }}>
+      <Column key={state.settingsView} id={`settings-page-${state.settingsView}`} gap={8} padding={{ right: compact ? 12 : 8 }} style={pageEntrance}>
         {state.settingsView === "about" ? <Column id="app-credits" gap={12}>
           <Text size={17} weight={670}>{`Periféricos${state.updates?.version ? " " + state.updates.version : ""}`}</Text>
           <Text size={14} color={muted} style={{ lineHeight: 1.4 }}>
@@ -889,7 +905,7 @@ function UpdateDialog({ data, actions }: { data: NonNullable<PanelState["updates
         Tentar novamente
       </Button> : null}
     </>}>
-    <Column gap={8} style={{ minHeight: 56 }}>
+    <Column gap={8} style={{ ...pageEntrance, minHeight: 56 }}>
       <Row gap={8} align="center" style={{ minHeight: 24 }}>
         {checking ? <Spinner size={16} /> : null}
         <Text id="update-status" size={14} weight={available ? 600 : 500} style={{ minWidth: 0, flex: 1, lineHeight: 1.4 }}
@@ -944,8 +960,8 @@ export function Panel({ state, actions, width = 944, height = 584 }: {
       <Column flex={1} style={{ minWidth: 0, overflow: "hidden", position: "relative" }}>
         <View id="workspace-background" style={{ ...backgroundLayer, background: workspaceColor(state.dark) }} />
         <Scroll id="device-scroll" flex={1} style={{ scrollbarColor: "var(--scrollbar)" }}>
-          <Column id={selected ? `device-content-${selected.id}` : "device-content"} padding={{ left: gutter, right: gutter, top: 8, bottom: denseControls() ? 8 : gutter }}
-            style={{ width: "100%", maxWidth: panelMaxWidth, alignSelf: "center" }}>
+          <Column key={selected?.id ?? "home"} id={selected ? `device-content-${selected.id}` : "device-content"} padding={{ left: gutter, right: gutter, top: 8, bottom: denseControls() ? 8 : gutter }}
+            style={{ ...pageEntrance, width: "100%", maxWidth: panelMaxWidth, alignSelf: "center" }}>
             {selected ? <DevicePanel key={selected.id} device={selected} state={state} actions={actions} availableWidth={availableWidth} />
               : <Overview devices={devices} state={state} actions={actions} availableWidth={availableWidth} />}
           </Column>

@@ -47,13 +47,13 @@ export class HeadsetController {
   private lightDue = 0;
   private windowsDue = 0;
   private captureDue = 0;
-  private misses = 0;
+  private failedSince?: number;
   private lightRetry = 0;
   private batteryExpiry = 0;
   private chargingExpiry = 0;
   private lights?: boolean;
   private unmuteRequested = false;
-  private idleTimerChecked = false;
+  private idleTimerDue = 0;
   private requestedIdleMinutes?: number;
   private sidetone?: { file:string; level:number; complete:(ok:boolean)=>void };
 
@@ -79,7 +79,7 @@ export class HeadsetController {
 
   setIdleMinutes(minutes: number): void {
     const timer = this.state.idleTimer;
-    if (!this.running || !this.link || this.state.status !== "connected" || !timer || timer.pending ||
+    if (!this.running || !this.link || this.failedSince !== undefined || this.state.status !== "connected" || !timer || timer.pending ||
         timer.minutes === minutes || !Number.isInteger(minutes) || minutes < 0 || minutes > maximumIdleMinutes) return;
     this.requestedIdleMinutes = minutes;
     this.publish({ ...this.state, idleTimer: { minutes: timer.minutes, pending: true } });
@@ -113,7 +113,7 @@ export class HeadsetController {
     this.sidetone?.complete(false);
     this.sidetone=undefined;
     this.unmuteRequested = false;
-    this.idleTimerChecked = false;
+    this.idleTimerDue = 0;
     this.requestedIdleMinutes = undefined;
     if (this.link) {
       if (restore) {
@@ -153,13 +153,14 @@ export class HeadsetController {
       if (!this.link) {
         this.link = await HeadsetLink.connect();
         if (!this.link) {
+          if (this.state.status === "connected") throw new Error("Receptor do headset temporariamente indisponível.");
           await this.disconnect(false);
           this.publish({ status: "disconnected" });
           interval = 2000;
           return;
         }
         this.batteryDue = this.chargingDue = this.modeDue = this.lightDue = this.windowsDue = this.captureDue = 0;
-        this.misses = this.lightRetry = this.batteryExpiry = this.chargingExpiry = 0;
+        this.lightRetry = this.batteryExpiry = this.chargingExpiry = 0;
         this.lights = undefined;
       }
       this.diagnostic = undefined;
@@ -171,15 +172,24 @@ export class HeadsetController {
         catch (error) { this.diagnostic = String(error); }
       }
       await this.update(this.link, this.capture, now, !hadCapture && !!this.capture);
-      this.misses = 0;
+      this.failedSince = undefined;
     } catch (error) {
       this.diagnostic = String(error);
-      if (this.link && this.state.status === "connected" && ++this.misses < 3) {
-        let present = true;
-        try { present = this.link.receiverPresent(); } catch { /* Retry an inconclusive scan. */ }
-        if (present) return;
+      if (this.state.status === "connected") {
+        const now = performance.now();
+        this.failedSince ??= now;
+        if (now - this.failedSince < 4000) {
+          interval = 850;
+          if (this.link) {
+            let present = true;
+            try { present = this.link.receiverPresent(); } catch { /* The next scan can confirm removal. */ }
+            if (!present) await this.disconnect(false);
+          }
+          return;
+        }
       }
       await this.disconnect(false);
+      this.failedSince = undefined;
       this.publish({ status: "disconnected" });
       interval = 2000;
     } finally {
@@ -272,7 +282,7 @@ export class HeadsetController {
       else if (now < this.chargingExpiry) charging = old.charging;
       this.chargingDue = performance.now() + chargingInterval;
     }
-    const idleTimer = !this.idleTimerChecked || this.requestedIdleMinutes !== undefined
+    const idleTimer = now >= this.idleTimerDue || this.requestedIdleMinutes !== undefined
       ? await this.syncIdleTimer(link)
       : this.state.idleTimer;
     this.publish({ status: "connected", model: link.model.id, hardwareMuted, windowsMuted, battery, charging, idleTimer });
@@ -284,13 +294,13 @@ export class HeadsetController {
   }
 
   private async syncIdleTimer(link: HeadsetLink): Promise<HeadsetIdleTimer | undefined> {
-    this.idleTimerChecked = true;
+    this.idleTimerDue = Infinity;
     const target = this.requestedIdleMinutes;
     const previous = this.state.idleTimer;
     this.requestedIdleMinutes = undefined;
     if (target === undefined || !previous) {
       try { return { minutes: await link.idleMinutes() }; }
-      catch { return undefined; }
+      catch { this.idleTimerDue = performance.now() + 5000; return previous; }
     }
 
     try {

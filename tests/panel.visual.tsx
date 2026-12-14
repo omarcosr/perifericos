@@ -94,7 +94,7 @@ switch (scenario) {
     break;
   case "home": case "home-stable": case "home-hotplug": case "mouse-picker": break;
   case "updates": break;
-  case "headset": case "mouse": break;
+  case "headset": case "headset-motion": case "mouse": break;
   default: throw new Error(`Cenário desconhecido: ${scenario}`);
 }
 if (state.mouse.model && state.mouse.status === "connected") state.connectedMice[state.mouse.model] = state.mouse;
@@ -742,6 +742,48 @@ async function verifyResize(): Promise<void> {
 }
 
 try {
+  if (scenario === "headset-motion" && size === "normal") {
+    async function verifyEntrance(id: string, name: string) {
+      await render.waitFor(current => current.nodes.some(node => node.id === id));
+      await render.advanceMotion(20);
+      assert.equal((await render.inspect()).activeMotions > 0, !reducedMotion, name);
+      if (!reducedMotion) await render.capture(resolve(folder, `${name}-inicio.png`));
+      await render.advanceMotion(300);
+      assert.equal((await render.waitForIdle()).activeMotions, 0, name);
+      if (!reducedMotion) {
+        const start = Bun.file(resolve(folder, `${name}-inicio.png`));
+        const end = resolve(folder, `${name}-final.png`);
+        await render.capture(end);
+        assert.notEqual(Bun.hash(await start.arrayBuffer()), Bun.hash(await Bun.file(end).arrayBuffer()), name);
+      }
+    }
+    await verifyEntrance("preview-name", "detalhes");
+    const beforeRead = await render.inspect();
+    const battery = state.headset.battery;
+    state.headset.battery = undefined;
+    state.headset.idleTimer = { minutes: 10 };
+    render.app.update();
+    await render.waitFor(snapshot => snapshot.nodes.some(node => node.id === "headset-power"));
+    const afterRead = await render.inspect();
+    aligned(box(beforeRead, "microphone-sounds").y, box(afterRead, "microphone-sounds").y, "O temporizador não desloca os sons");
+    aligned(box(beforeRead, "summary-photo").height, box(afterRead, "summary-photo").height, "A foto mantém a altura sem leitura de bateria");
+    state.headset.battery = battery;
+    delete state.headset.idleTimer;
+    render.app.update();
+    actions.tab("home");
+    await verifyEntrance("device-content", "volta-ao-inicio");
+    actions.toggleDeviceControls(viper.id);
+    await verifyEntrance(`device-content-${viper.id}`, "inicio-para-mouse");
+    actions.toggleDeviceControls(hs80.id);
+    await verifyEntrance(`device-content-${hs80.id}`, "mouse-para-headset");
+    actions.showSettings();
+    await verifyEntrance("settings-page-tray", "abrir-ajustes");
+    actions.settingsView("general");
+    await verifyEntrance("settings-page-general", "ajustes-geral");
+    actions.settingsView("about");
+    await verifyEntrance("settings-page-about", "ajustes-sobre");
+    actions.closeSettings();
+  }
   await render.waitForIdle({ timeout: 4000 });
   await render.advanceMotion(300);
   const snapshot = await render.waitForIdle({ timeout: 4000 });

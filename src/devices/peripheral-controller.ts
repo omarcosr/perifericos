@@ -3,10 +3,14 @@ import { describeHid, type HidEndpoint, type HidInterface } from "../win/hid";
 import { installDriverHost, WindowsDevice } from "../win/webhid";
 import type { Candidate, Edit, Peripheral, PeripheralId } from "./openmouse";
 
+const disconnectGraceMs = 4000;
 type Registry = typeof import("./openmouse");
 type Slot = {
   id: PeripheralId;
+  group: string;
   endpoints: HidEndpoint[];
+  missingSince?: number;
+  readFailedSince?: number;
   candidates: Candidate[];
   due: number;
   current?: Peripheral;
@@ -52,7 +56,7 @@ export class PeripheralController {
     const other = entries.filter(e => !Object.values(headsetModels).some(h =>
       h.match.vendor === e.vendor && h.match.products.some(p => p === e.product)));
     const signature = other.map(e => e.path).sort().join("\n");
-    if (signature !== this.signature) {
+    if (signature !== this.signature || [...this.slots.values()].some(slot => slot.missingSince !== undefined)) {
       if (!this.registry && other.length) {
         this.loading ??= import("./openmouse").then(registry => {
           if (!this.running) return;
@@ -73,21 +77,36 @@ export class PeripheralController {
         groups.set(key, group);
       }
       const present = new Set<string>();
-      for (const entries of groups.values()) {
+      for (const [group, entries] of groups) {
         const token = entries.map(e => e.path).sort().join("\n");
         present.add(token);
-        if (this.slots.has(token)) continue;
+        const previous = this.slots.get(token);
+        if (previous) {
+          if (previous.missingSince !== undefined) previous.due = 0;
+          previous.missingSince = undefined;
+          continue;
+        }
         const endpoints = entries.map(entry => {
           try { return describeHid(entry); } catch { return undefined; }
         }).filter((e): e is HidEndpoint => !!e)
           .sort((a, b) => b.feature + b.output - a.feature - a.output);
         if (!endpoints.length) continue;
         const candidates = this.registry!.candidates(views(endpoints));
-        if (candidates.length) this.slots.set(token, { id: `om-${++this.next}`, endpoints, candidates, due: 0 });
+        if (candidates.length) this.slots.set(token, { id: `om-${++this.next}`, group, endpoints, candidates, due: 0 });
       }
       this.signature = signature;
       for (const [token, slot] of this.slots) {
         if (present.has(token)) continue;
+        if (slot.current && !groups.has(slot.group)) {
+          const now = performance.now();
+          if (slot.missingSince === undefined) {
+            slot.missingSince = now;
+            slot.edit = undefined;
+            if (slot.current.busy) slot.current = { ...slot.current, busy: false };
+            if (this.pendingSlot === slot) this.cancel?.();
+          }
+          if (now - slot.missingSince < disconnectGraceMs) continue;
+        }
         this.slots.delete(token);
         if (this.pendingSlot === slot) this.cancel?.();
       }
@@ -98,7 +117,7 @@ export class PeripheralController {
 
   apply(id: PeripheralId, edit: Edit) {
     const slot = [...this.slots.values()].find(s => s.id === id);
-    if (!this.running || !this.visible || id !== this.active || !slot?.current || slot.current.busy || !slot.selected) return;
+    if (!this.running || !this.visible || id !== this.active || !slot?.current || slot.missingSince !== undefined || slot.readFailedSince !== undefined || slot.current.busy || !slot.selected) return;
     slot.edit = { change: edit, previous: slot.current };
     slot.current = { ...slot.current, busy: true, notice: undefined };
     this.emit();
@@ -111,7 +130,7 @@ export class PeripheralController {
 
   private tick() {
     if (!this.registry || !this.running || this.busy) return;
-    const slots = [...this.slots.values()];
+    const slots = [...this.slots.values()].filter(slot => slot.missingSince === undefined);
     const now = performance.now();
     const slot = slots.find(s => s.edit) ?? slots.find(s => s.due <= now && s.id === this.active) ??
       slots.find(s => s.due <= now);
@@ -128,7 +147,7 @@ export class PeripheralController {
     const previous = slot.edit?.previous;
     const edit = slot.edit?.change;
     slot.edit = undefined;
-    const alive = () => this.running && this.pendingSlot === slot && [...this.slots.values()].includes(slot);
+    const alive = () => this.running && slot.missingSince === undefined && this.pendingSlot === slot && [...this.slots.values()].includes(slot);
     const choices = slot.selected ? [slot.selected] : slot.candidates;
     let result: Peripheral | undefined;
     for (const candidate of choices) {
@@ -173,6 +192,15 @@ export class PeripheralController {
       }
     }
     if (!alive()) return;
+    const now = performance.now();
+    if (!result && slot.current) {
+      slot.readFailedSince ??= now;
+      if (now - slot.readFailedSince < disconnectGraceMs) {
+        slot.due = now + 850;
+        return;
+      }
+    }
+    slot.readFailedSince = undefined;
     if (!result) slot.selected = undefined;
     if (slot.edit && result) result.busy = true;
     if (!result) slot.edit = undefined;
